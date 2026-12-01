@@ -1055,36 +1055,21 @@ void px_show_window(px_window_t* window) {
         px_set_full_screen(window, true);
     }
 
-    // makeKeyAndOrderFront: only orders within this application; it does not reliably take focus
-    // from the currently active process. This demo calls show() before NSApp enters -run, so do
-    // the activation immediately and repeat it on the first main-queue turn after launch. The
-    // second call is harmless for windows shown later while the event loop is already running.
-    const auto activate = [] {
-        [NSRunningApplication.currentApplication
-            activateWithOptions:NSApplicationActivateAllWindows |
-                                NSApplicationActivateIgnoringOtherApps];
-        [NSApp activateIgnoringOtherApps:YES];
-    };
-    activate();
-    [window->window orderFrontRegardless];
-    [window->window makeKeyWindow];
-
     NSWindow* native_window = window->window;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (native_window.isVisible) {
-          [NSRunningApplication.currentApplication
-              activateWithOptions:NSApplicationActivateAllWindows |
-                                  NSApplicationActivateIgnoringOtherApps];
-          [NSApp activateIgnoringOtherApps:YES];
-          [native_window orderFrontRegardless];
-          [native_window makeKeyWindow];
-      }
-    });
+    if (!native_window.isMiniaturized) {
+        [native_window makeKeyAndOrderFront:nil];
+    }
+    [native_window makeFirstResponder:native_window.contentView];
+    if ((native_window.styleMask & NSWindowStyleMaskFullScreen) &&
+        native_window.tabbingMode == NSWindowTabbingModeDisallowed) {
+        [NSApp activateIgnoringOtherApps:YES];
+    }
 }
 
 void px_show_window_without_focus(px_window_t* window) {
     if (window) {
         [window->window orderFront:nil];
+        [window->window makeFirstResponder:window->window.contentView];
     }
 }
 

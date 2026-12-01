@@ -91,17 +91,15 @@ void build_main_menu(const char* app_name) {
 // PXApplicationDelegate
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-@interface PXApplicationDelegate : NSObject <NSApplicationDelegate>
+@interface PXApplicationDelegate : NSObject <NSApplicationDelegate> {
+    BOOL _launched;
+}
 @end
 
 @implementation PXApplicationDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
-    [NSDistributedNotificationCenter.defaultCenter
-        addObserver:self
-           selector:@selector(osAppearanceChanged:)
-               name:@"AppleInterfaceThemeChangedNotification"
-             object:nil];
+    _launched = YES;
 }
 
 - (BOOL)application:(NSApplication*)application openFile:(NSString*)filename {
@@ -119,7 +117,10 @@ void build_main_menu(const char* app_name) {
 }
 
 - (BOOL)applicationOpenUntitledFile:(NSApplication*)application {
-    px_application_handler().new_file();
+    // The editor creates its initial window during startup. Later Dock reopens can request one.
+    if (_launched) {
+        px_application_handler().new_file();
+    }
     return YES;
 }
 
@@ -160,25 +161,26 @@ PXApplicationDelegate* g_app_delegate = nil;
 }
 
 void px_init(const char* app_name, const char* bundle_id, int argc, char** argv, uint32_t flags) {
-    // Instantiating the shared application through our subclass is what makes NSApp a
-    // PXApplication; there is no Info.plist NSPrincipalClass in play here.
     [PXApplication sharedApplication];
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     px_mac_install_before_waiting_observer();
 
     g_app_delegate = [[PXApplicationDelegate alloc] init];
     NSApp.delegate = g_app_delegate;
+    [NSDistributedNotificationCenter.defaultCenter
+        addObserver:g_app_delegate
+           selector:@selector(osAppearanceChanged:)
+               name:@"AppleInterfaceThemeChangedNotification"
+             object:nil];
 
     build_main_menu(app_name);
-
-    // Windows are constructed and shown before px_run_event_loop(). Finish AppKit launch now so
-    // activation requests made by px_show_window() are honored by Launch Services instead of being
-    // silently ignored until -run. Calling -run after an explicit -finishLaunching is supported
-    // and simply enters the already-initialised application event loop.
-    [NSApp finishLaunching];
 }
 
-void px_run_event_loop() { [NSApp run]; }
+void px_run_event_loop() {
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) {
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    }
+    [NSApp run];
+}
 
 void px_exit_event_loop() {
     [NSApp stop:nil];

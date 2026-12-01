@@ -44,11 +44,6 @@ std::vector<px_window_t*>& windows_storage() {
     return windows;
 }
 
-std::vector<std::function<void()>>& post_event_callbacks() {
-    static std::vector<std::function<void()>> callbacks;
-    return callbacks;
-}
-
 dummy_px_window_event_handler& dummy_handler() {
     static dummy_px_window_event_handler handler;
     return handler;
@@ -194,7 +189,7 @@ gboolean on_draw(GtkWidget* widget, cairo_t* cr, gpointer data) {
     if (window->use_gl && px_linux_gl_make_current(window) &&
         px_linux_gl_ensure_target(window, device_w, device_h)) {
         window->handler->pre_paint();
-        px_linux_dispatch_post_event_callbacks();
+        dispatch_post_event_callbacks();
 
         glBindFramebuffer(GL_FRAMEBUFFER, window->fbo);
         glViewport(0, 0, device_w, device_h);
@@ -223,7 +218,7 @@ gboolean on_draw(GtkWidget* widget, cairo_t* cr, gpointer data) {
         window->last_flush = px_now();
     } else {
         window->handler->pre_paint();
-        px_linux_dispatch_post_event_callbacks();
+        dispatch_post_event_callbacks();
 
         if (!window->did_first_paint) {
             dirty.clear();
@@ -420,7 +415,7 @@ gboolean on_key_press_event(GtkWidget*, GdkEventKey* event, gpointer data) {
     e.pressed = true;
     e.repeat = is_repeat;
     const bool consumed = window->handler && window->handler->handle_event(&e);
-    px_linux_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
     return consumed ? TRUE : FALSE;
 }
 
@@ -443,7 +438,7 @@ gboolean on_key_release_event(GtkWidget*, GdkEventKey* event, gpointer data) {
     e.modifiers = px_linux_modifiers(static_cast<GdkModifierType>(event->state));
     e.pressed = false;
     const bool consumed = window->handler && window->handler->handle_event(&e);
-    px_linux_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
     return consumed ? TRUE : FALSE;
 }
 
@@ -756,7 +751,7 @@ void px_linux_send_event(px_window_t* window, px_event_t* event) {
         }
     }
 
-    px_linux_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
 }
 
 void px_linux_flush_dirty_rects(px_window_t* window) {
@@ -771,17 +766,6 @@ void px_linux_flush_dirty_rects(px_window_t* window) {
             static_cast<int>(std::ceil(r.w)), static_cast<int>(std::ceil(r.h)));
     }
     window->dirty.clear();
-}
-
-void px_linux_dispatch_post_event_callbacks() {
-    if (post_event_callbacks().empty()) {
-        return;
-    }
-    std::vector<std::function<void()>> pending;
-    pending.swap(post_event_callbacks());
-    for (const std::function<void()>& fn : pending) {
-        fn();
-    }
 }
 
 const std::vector<px_window_t*>& px_linux_all_windows() { return windows_storage(); }
@@ -1006,7 +990,7 @@ void px_set_animating(px_window_t* window, bool animating) {
     }
 }
 
-void px_set_frame_presented_callback(px_window_t*, std::function<void(uint64_t, double)>) {
+void px_set_frame_presented_callback(px_window_t*, base::copyable_function<void(uint64_t, double)>&&) {
     // GTK's frame clock does not expose the actual scanout time through this backend yet.
 }
 
@@ -1030,14 +1014,6 @@ void px_mark_rect_dirty(px_window_t* window, rect r) {
     }
 }
 
-void px_mark_dirty(px_window_t* window) {
-    if (!window) {
-        return;
-    }
-    const vec2 size = px_window_size(window);
-    px_mark_rect_dirty(window, rect{0.0, 0.0, size.x, size.y});
-}
-
 void px_set_cursor(px_window_t* window, px_cursor_t cursor) {
     if (!window) {
         return;
@@ -1052,8 +1028,4 @@ void px_reset_cursor(px_window_t* window) {
     }
     window->cursor_locked = false;
     update_cursor_from_pointer(window);
-}
-
-void px_callback_after_event(std::function<void()> fn) {
-    post_event_callbacks().push_back(std::move(fn));
 }

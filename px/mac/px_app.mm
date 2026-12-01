@@ -14,13 +14,6 @@
 
 namespace {
 
-px_application_event_handler* g_app_handler = nullptr;
-px_application_event_handler g_default_app_handler;
-
-px_application_event_handler& app_handler() {
-    return g_app_handler ? *g_app_handler : g_default_app_handler;
-}
-
 // Reused for application:openFiles: and the dock's "open with".
 struct PathBuffer {
     std::vector<std::string> storage;
@@ -113,20 +106,20 @@ void build_main_menu(const char* app_name) {
 
 - (BOOL)application:(NSApplication*)application openFile:(NSString*)filename {
     const char* path = filename.UTF8String;
-    app_handler().open_files(&path, 1);
+    px_application_handler().open_files(&path, 1);
     return YES;
 }
 
 - (void)application:(NSApplication*)application openFiles:(NSArray<NSString*>*)filenames {
     PathBuffer buffer;
     buffer.assign(filenames);
-    app_handler().open_files(buffer.pointers.empty() ? nullptr : buffer.pointers.data(),
+    px_application_handler().open_files(buffer.pointers.empty() ? nullptr : buffer.pointers.data(),
                              static_cast<int>(buffer.pointers.size()));
     [application replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
 }
 
 - (BOOL)applicationOpenUntitledFile:(NSApplication*)application {
-    app_handler().new_file();
+    px_application_handler().new_file();
     return YES;
 }
 
@@ -135,10 +128,10 @@ void build_main_menu(const char* app_name) {
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)application {
-    if (app_handler().can_quit_without_prompt()) {
+    if (px_application_handler().can_quit_without_prompt()) {
         return NSTerminateNow;
     }
-    app_handler().try_quit([](bool should_quit) {
+    px_application_handler().try_quit([](bool should_quit) {
         [NSApp replyToApplicationShouldTerminate:should_quit ? YES : NO];
     });
     return NSTerminateLater;
@@ -148,7 +141,7 @@ void build_main_menu(const char* app_name) {
     // The notification arrives before NSApp.effectiveAppearance updates, so ST bounces through the
     // main queue before reading it back. Same trick here.
     dispatch_async(dispatch_get_main_queue(), ^{
-      app_handler().appearance_changed();
+      px_application_handler().appearance_changed();
     });
 }
 
@@ -185,10 +178,6 @@ void px_init(const char* app_name, const char* bundle_id, int argc, char** argv,
     [NSApp finishLaunching];
 }
 
-void px_set_application_event_handler(px_application_event_handler* handler) {
-    g_app_handler = handler;
-}
-
 void px_run_event_loop() { [NSApp run]; }
 
 void px_exit_event_loop() {
@@ -207,12 +196,12 @@ void px_exit_event_loop() {
     [NSApp postEvent:wake atStart:YES];
 }
 
-void px_set_timeout(std::function<void()> fn, int milliseconds) {
-    __block std::function<void()> callback = std::move(fn);
+void px_set_timeout(base::function<void() &&>&& fn, int milliseconds) {
+    __block base::function<void() &&> callback = std::move(fn);
     dispatch_after(
         dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(milliseconds) * NSEC_PER_MSEC),
         dispatch_get_main_queue(), ^{
-          callback();
+          std::move(callback)();
         });
 }
 

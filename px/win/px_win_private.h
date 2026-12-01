@@ -4,6 +4,7 @@
 #pragma once
 
 #include "px/px.h"
+#include "px/px_internal.h"
 #include <vector>
 #include <windows.h>
 
@@ -70,7 +71,6 @@ struct px_window_t {
 // px_window.cc
 void px_win_send_event(px_window_t* window, px_event_t* event);
 void px_win_flush_dirty_rects(px_window_t* window);
-void px_win_dispatch_post_event_callbacks();
 px_window_t* px_win_window_from_hwnd(HWND hwnd);
 const std::vector<px_window_t*>& px_win_all_windows();
 void px_win_register_class();

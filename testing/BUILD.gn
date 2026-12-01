@@ -34,6 +34,7 @@ executable("unit_tests") {
     "//base:base_unittests",
     "//editor:editor_unittests",
     "//fx:fx_unittests",
+    "//px:px_unittests",
     "//text:text_unittests",
   ]
 }

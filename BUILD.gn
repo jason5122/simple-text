@@ -29,7 +29,6 @@ group("experiments") {
     "//experiments/canary",
     "//experiments/editor",
     "//experiments/examples",
-    "//experiments/function:function_example",
     "//experiments/fuzz",
     "//experiments/playground",
   ]

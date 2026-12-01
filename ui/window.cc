@@ -90,9 +90,9 @@ bool window_impl::can_close_without_prompt() {
     return handler_ ? handler_->can_close_without_prompt(this) : true;
 }
 
-void window_impl::try_close(std::function<void(bool)> done) {
+void window_impl::try_close(base::function<void(bool) &&>&& done) {
     if (!handler_) {
-        done(true);
+        std::move(done)(true);
         return;
     }
     handler_->try_close(this, std::move(done));

@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <functional>
 #include <imm.h>
 #include <limits>
 #include <print>
@@ -52,11 +51,6 @@ constexpr UINT kAnimationIntervalMs = 16;
 std::vector<px_window_t*>& windows_storage() {
     static std::vector<px_window_t*> windows;
     return windows;
-}
-
-std::vector<std::function<void()>>& post_event_callbacks() {
-    static std::vector<std::function<void()>> callbacks;
-    return callbacks;
 }
 
 dummy_px_window_event_handler& dummy_handler() {
@@ -221,7 +215,7 @@ void paint_window(px_window_t* window) {
         px_win_gl_make_current(window);
 
         window->handler->pre_paint();
-        px_win_dispatch_post_event_callbacks();
+        dispatch_post_event_callbacks();
 
         glViewport(0, 0, static_cast<GLsizei>(device.x), static_cast<GLsizei>(device.y));
 
@@ -253,7 +247,7 @@ void paint_window(px_window_t* window) {
             static_cast<size_t>(width) <= std::numeric_limits<size_t>::max() /
                                               (static_cast<size_t>(height) * sizeof(uint32_t))) {
             window->handler->pre_paint();
-            px_win_dispatch_post_event_callbacks();
+            dispatch_post_event_callbacks();
 
             const rect paint_bounds = gl_render_context::normalize_dirty_rects(&dirty, bounds);
 
@@ -326,7 +320,7 @@ void px_win_send_event(px_window_t* window, px_event_t* event) {
         }
     }
 
-    px_win_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
 }
 
 void px_win_flush_dirty_rects(px_window_t* window) {
@@ -338,17 +332,6 @@ void px_win_flush_dirty_rects(px_window_t* window) {
         InvalidateRect(window->hwnd, &physical, FALSE);
     }
     window->dirty.clear();
-}
-
-void px_win_dispatch_post_event_callbacks() {
-    if (post_event_callbacks().empty()) {
-        return;
-    }
-    std::vector<std::function<void()>> pending;
-    pending.swap(post_event_callbacks());
-    for (const std::function<void()>& fn : pending) {
-        fn();
-    }
 }
 
 px_window_t* px_win_window_from_hwnd(HWND hwnd) {
@@ -419,7 +402,7 @@ LRESULT CALLBACK px_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         e.window = window;
 
         const bool consumed = window->handler && window->handler->handle_event(&e);
-        px_win_dispatch_post_event_callbacks();
+        dispatch_post_event_callbacks();
 
         if (pressed) {
             // TranslateMessage has already queued the matching WM_CHAR by the time this runs, so a
@@ -906,7 +889,7 @@ void px_set_animating(px_window_t* window, bool animating) {
     }
 }
 
-void px_set_frame_presented_callback(px_window_t*, std::function<void(uint64_t, double)>) {
+void px_set_frame_presented_callback(px_window_t*, base::copyable_function<void(uint64_t, double)>&&) {
     // The Win32 backend does not have presentation feedback wired up yet.
 }
 
@@ -1049,14 +1032,6 @@ void px_mark_rect_dirty(px_window_t* window, rect r) {
     }
 }
 
-void px_mark_dirty(px_window_t* window) {
-    if (!window) {
-        return;
-    }
-    const vec2 size = px_window_size(window);
-    px_mark_rect_dirty(window, rect{0.0, 0.0, size.x, size.y});
-}
-
 void px_set_cursor(px_window_t* window, px_cursor_t cursor) {
     if (window) {
         window->cursor_locked = true;
@@ -1073,8 +1048,4 @@ void px_reset_cursor(px_window_t* window) {
         SendMessageW(window->hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(window->hwnd),
                      MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
     }
-}
-
-void px_callback_after_event(std::function<void()> fn) {
-    post_event_callbacks().push_back(std::move(fn));
 }

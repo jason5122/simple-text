@@ -16,13 +16,7 @@
 
 namespace {
 
-px_application_event_handler* g_app_handler = nullptr;
-px_application_event_handler g_default_app_handler;
 std::chrono::steady_clock::time_point g_start;
-
-px_application_event_handler& app_handler() {
-    return g_app_handler ? *g_app_handler : g_default_app_handler;
-}
 
 // ── the pre_sleep GSource ───────────────────────────────────────────────────────────────────────
 
@@ -73,10 +67,6 @@ void px_init(const char* app_name, const char* bundle_id, int argc, char** argv,
     install_pre_sleep_source();
 }
 
-void px_set_application_event_handler(px_application_event_handler* handler) {
-    g_app_handler = handler;
-}
-
 void px_run_event_loop() { gtk_main(); }
 
 void px_exit_event_loop() {
@@ -85,13 +75,13 @@ void px_exit_event_loop() {
     }
 }
 
-void px_set_timeout(std::function<void()> fn, int milliseconds) {
-    auto* closure = new std::function<void()>(std::move(fn));
+void px_set_timeout(base::function<void() &&>&& fn, int milliseconds) {
+    auto* closure = new base::function<void() &&>(std::move(fn));
     g_timeout_add(
         static_cast<guint>(milliseconds),
         [](gpointer data) -> gboolean {
-            auto* fn = static_cast<std::function<void()>*>(data);
-            (*fn)();
+            auto* fn = static_cast<base::function<void() &&>*>(data);
+            std::move(*fn)();
             delete fn;
             return G_SOURCE_REMOVE;
         },

@@ -2,10 +2,12 @@ source_set("px") {
   sources = [
     "gl_render_context.cc",
     "gl_render_context.h",
+    "px.cc",
     "px.h",
     "px_font.cc",
     "px_font_internal.h",
     "px_gl.h",
+    "px_internal.h",
     "px_offscreen.h",
     "skia_render_context.cc",
     "skia_render_context.h",
@@ -89,6 +91,15 @@ source_set("px") {
       "GL",
     ]
   }
+}
+
+source_set("px_unittests") {
+  testonly = true
+  sources = [ "px_unittest.cc" ]
+  deps = [
+    ":px",
+    "//testing:gtest",
+  ]
 }
 
 if (is_linux) {

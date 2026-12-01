@@ -12,6 +12,7 @@
 #pragma once
 
 #include "px/px.h"
+#include "px/px_internal.h"
 #include "px/px_gl.h"
 #include <gtk/gtk.h>
 #include <vector>
@@ -88,7 +89,6 @@ struct px_window_t {
 // px_window.cc
 void px_linux_send_event(px_window_t* window, px_event_t* event);
 void px_linux_flush_dirty_rects(px_window_t* window);
-void px_linux_dispatch_post_event_callbacks();
 const std::vector<px_window_t*>& px_linux_all_windows();
 
 // px_gl.cc

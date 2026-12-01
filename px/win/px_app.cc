@@ -11,25 +11,18 @@
 #include "base/unicode.h"
 #include "px/win/px_win_private.h"
 #include <chrono>
-#include <functional>
 #include <map>
 #include <shellapi.h>
 #include <vector>
 
 namespace {
 
-px_application_event_handler* g_app_handler = nullptr;
-px_application_event_handler g_default_app_handler;
 std::chrono::steady_clock::time_point g_start;
 bool g_quit = false;
 
-px_application_event_handler& app_handler() {
-    return g_app_handler ? *g_app_handler : g_default_app_handler;
-}
-
 // SetTimer's callbacks are keyed by an id; this maps them back to the closures.
-std::map<UINT_PTR, std::function<void()>>& timers() {
-    static std::map<UINT_PTR, std::function<void()>> map;
+std::map<UINT_PTR, base::function<void() &&>>& timers() {
+    static std::map<UINT_PTR, base::function<void() &&>> map;
     return map;
 }
 
@@ -42,10 +35,10 @@ void CALLBACK timer_proc(HWND hwnd, UINT message, UINT_PTR id, DWORD time) {
     }
     // Move the closure out and cancel the timer before running it, so a callback that schedules
     // another timeout cannot disturb the map mid-iteration.
-    std::function<void()> fn = std::move(it->second);
+    base::function<void() &&> fn = std::move(it->second);
     timers().erase(it);
     KillTimer(nullptr, id);
-    fn();
+    std::move(fn)();
 }
 
 // Per-monitor DPI awareness without a manifest. ST declares it in its manifest instead; doing it
@@ -77,10 +70,6 @@ void px_init(const char* app_name, const char* bundle_id, int argc, char** argv,
     g_start = std::chrono::steady_clock::now();
     enable_dpi_awareness();
     px_win_register_class();
-}
-
-void px_set_application_event_handler(px_application_event_handler* handler) {
-    g_app_handler = handler;
 }
 
 void px_run_event_loop() {
@@ -121,7 +110,7 @@ void px_exit_event_loop() {
     PostQuitMessage(0);
 }
 
-void px_set_timeout(std::function<void()> fn, int milliseconds) {
+void px_set_timeout(base::function<void() &&>&& fn, int milliseconds) {
     const UINT_PTR id =
         SetTimer(nullptr, g_next_timer_id++, static_cast<UINT>(milliseconds), &timer_proc);
     if (id != 0) {

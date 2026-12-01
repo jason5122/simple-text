@@ -5,10 +5,10 @@
 
 API_AVAILABLE(macos(14.0))
 @interface CADisplayLinkTarget : NSObject {
-    std::function<void()> _callback;
+    base::apple::DisplayLinkMac::TickCallback _callback;
 }
 - (void)step:(CADisplayLink*)displayLink;
-- (void)setCallback:(std::function<void()>)callback;
+- (void)setCallback:(base::apple::DisplayLinkMac::TickCallback)callback;
 @end
 
 @implementation CADisplayLinkTarget
@@ -17,7 +17,7 @@ API_AVAILABLE(macos(14.0))
     _callback();
 }
 
-- (void)setCallback:(std::function<void()>)callback {
+- (void)setCallback:(base::apple::DisplayLinkMac::TickCallback)callback {
     _callback = std::move(callback);
 }
 @end
@@ -93,7 +93,7 @@ std::unique_ptr<CADisplayLinkMac> CADisplayLinkMac::create_for_display(
     return nullptr;
 }
 
-void CADisplayLinkMac::set_callback(TickCallback callback) {
+void CADisplayLinkMac::set_callback(TickCallback&& callback) {
     tick_callback_ = std::move(callback);
 }
 

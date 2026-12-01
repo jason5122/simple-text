@@ -4,6 +4,7 @@
 #pragma once
 
 #include "px/px.h"
+#include "px/px_internal.h"
 #include <AppKit/AppKit.h>
 #include <CoreVideo/CoreVideo.h>
 #include <QuartzCore/QuartzCore.h>
@@ -69,7 +70,7 @@ struct px_window_t {
 
     // Copied into each submitted drawable's completion block, so an in-flight notification never
     // dereferences a window that has since closed.
-    std::function<void(uint64_t, double)> frame_presented_callback;
+    base::copyable_function<void(uint64_t, double)> frame_presented_callback;
     uint64_t next_frame_id = 0;
     uint64_t current_frame_id = 0;
 };
@@ -78,7 +79,6 @@ struct px_window_t {
 bool px_mac_send_event(px_window_t* window, px_event_t* event);
 void px_mac_flush_dirty_rects(px_window_t* window);
 void px_mac_update_display_link(px_window_t* window);
-void px_mac_dispatch_post_event_callbacks();
 void px_mac_install_before_waiting_observer();
 void px_mac_app_did_become_active();
 double px_mac_host_time_seconds(uint64_t ticks);

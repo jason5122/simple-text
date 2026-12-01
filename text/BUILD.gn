@@ -19,8 +19,6 @@ source_set("text") {
     "unicode_font.h",
   ]
 
-  public_deps = [ "//experiments/function" ]
-
   deps = [
     "//base",
     "//fx",

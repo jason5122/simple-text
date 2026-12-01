@@ -21,7 +21,6 @@
 #pragma once
 
 #include "px/px.h"
-#include <functional>
 #include <vector>
 
 class window;
@@ -45,7 +44,7 @@ public:
     virtual ~window_handler() = default;
     virtual bool can_close_without_prompt(window* w) = 0;
     virtual void on_close(window* w) = 0;
-    virtual void try_close(window* w, std::function<void(bool)> done) = 0;
+    virtual void try_close(window* w, base::function<void(bool) &&>&& done) = 0;
 };
 
 // The attach point for a control tree. ST's is `control`, whose merged vtable with message_handler
@@ -127,7 +126,7 @@ public:
     void paint(px_render_context* rc, rect bounds, const rect* dirty, int dirty_count) override;
     void pre_paint() override;
     bool can_close_without_prompt() override;
-    void try_close(std::function<void(bool)> done) override;
+    void try_close(base::function<void(bool) &&>&& done) override;
     px_cursor_t calculate_cursor(vec2 pos) override;
     void animation_tick(double now) override;
     px_input_client* get_input_client() override { return input_client_; }

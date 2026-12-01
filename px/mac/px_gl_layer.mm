@@ -205,7 +205,7 @@ void ensure_shared_gl() {
     }
 
     _pxw->handler->pre_paint();
-    px_mac_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
 
     GLint destinationDrawFramebuffer = 0;
     GLint previousReadFramebuffer = 0;

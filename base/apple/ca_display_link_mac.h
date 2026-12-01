@@ -10,7 +10,7 @@ public:
     static std::unique_ptr<CADisplayLinkMac> create_for_display(CGDirectDisplayID display_id);
     ~CADisplayLinkMac() override;
 
-    void set_callback(TickCallback callback) override;
+    void set_callback(TickCallback&& callback) override;
     void start() override;
     void stop() override;
 

@@ -15,8 +15,7 @@
 //     union. ST's is 0x158 bytes with `int type` at +0 and `px_window_t*` at +8. The type tags are
 //     shared across platforms: WM_SIZE and -[PXWindowDelegate windowDidResize:] both produce 8.
 //
-//   * std::function-style callbacks are used only for async completions (dialogs, timers,
-//     try_close), never on the input path.
+//   * Timers, post-event work and close/quit completions take one-shot callbacks.
 //
 // The px_event_type values below are the ones confirmed in the binary, so traces from the two
 // implementations line up. Gaps are tags ST uses that were not identified.
@@ -24,11 +23,12 @@
 #pragma once
 
 #include "base/color.h"
+#include "base/function.h"
 #include "base/geometry.h"
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string_view>
+#include <utility>
 #if defined(__APPLE__)
 #include <Availability.h>
 #endif
@@ -227,22 +227,7 @@ struct px_event_t {
 // three-byte sequences, and 64 bytes is only 21 of them.
 //
 // Returns false if the text did not fit.
-inline bool px_set_event_text(px_event_t* event, const char* utf8, size_t length) {
-    constexpr size_t kCapacity = sizeof(px_event_t::text) - 1;  // reserve the terminator
-
-    size_t n = length < kCapacity ? length : kCapacity;
-    if (n < length) {
-        // Back off over any continuation bytes (10xxxxxx) so the cut lands on a lead byte.
-        while (n > 0 && (static_cast<unsigned char>(utf8[n]) & 0xC0) == 0x80) {
-            --n;
-        }
-    }
-    for (size_t i = 0; i < n; ++i) {
-        event->text[i] = utf8[i];
-    }
-    event->text[n] = '\0';
-    return n == length;
-}
+bool px_set_event_text(px_event_t* event, const char* utf8, size_t length);
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 // RENDER CONTEXT
@@ -342,9 +327,8 @@ public:
     // Fast path for quit: may the window close without asking the user anything?
     virtual bool can_close_without_prompt() { return true; }
 
-    // Slow path. Prompt if needed, then report. ST's signature uses a move-only function; this is
-    // the one place callbacks appear in the inbound interface, and it is an async completion.
-    virtual void try_close(std::function<void(bool)> done) { done(true); }
+    // Slow path. Prompt if needed, then report the decision once.
+    virtual void try_close(base::function<void(bool) &&>&& done) { std::move(done)(true); }
 
     // Returns the cursor for a window-space point. Called from -[PXView resetCursorRects].
     virtual px_cursor_t calculate_cursor(vec2 pos) { return PX_CURSOR_ARROW; }
@@ -420,7 +404,7 @@ public:
     virtual void open_files(const char* const* paths, int count) {}
     virtual void new_file() {}
     virtual bool can_quit_without_prompt() { return true; }
-    virtual void try_quit(std::function<void(bool)> done) { done(true); }
+    virtual void try_quit(base::function<void(bool) &&>&& done) { std::move(done)(true); }
     virtual void appearance_changed() {}
 };
 
@@ -505,7 +489,7 @@ void px_set_animating(px_window_t* window, bool animating);
 // thread after Core Animation reports that a drawable reached the display. Other backends do not
 // currently report presentation. Passing an empty function disables the observer.
 void px_set_frame_presented_callback(
-    px_window_t* window, std::function<void(uint64_t frame_id, double presented_time)> callback);
+    px_window_t* window, base::copyable_function<void(uint64_t frame_id, double presented_time)>&& callback);
 // Valid only during px_window_event_handler::paint; zero on backends without frame telemetry.
 uint64_t px_current_frame_id(px_window_t* window);
 // Accumulates into the window's dirty list. Flushed to setNeedsDisplayInRect: after the current
@@ -519,11 +503,10 @@ void px_mark_dirty(px_window_t* window);
 void px_set_cursor(px_window_t* window, px_cursor_t cursor);
 void px_reset_cursor(px_window_t* window);
 
-// Runs `fn` after the current event finishes being handled, on the main thread. ST calls the
-// drain point dispatch_post_event_callbacks() and invokes it from both send_event and the layer's
-// draw callback.
-void px_callback_after_event(std::function<void()> fn);
-void px_set_timeout(std::function<void()> fn, int milliseconds);
+// Runs callbacks in FIFO order on the main thread after event dispatch and before drawing.
+// A callback queued during a drain runs after those already waiting in that drain.
+void px_callback_after_event(base::function<void() &&>&& fn);
+void px_set_timeout(base::function<void() &&>&& fn, int milliseconds);
 
 bool px_os_in_dark_mode();
 double px_caret_blink_time();  // seconds; 0 means "do not blink"

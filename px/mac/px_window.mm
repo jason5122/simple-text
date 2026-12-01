@@ -16,11 +16,6 @@
 
 namespace {
 
-std::vector<std::function<void()>>& post_event_callbacks() {
-    static std::vector<std::function<void()>> callbacks;
-    return callbacks;
-}
-
 // Scratch storage for the char* array handed to drag-drop and drop-file events. Valid only for the
 // duration of the dispatch, which is exactly the contract px_event_t::paths documents.
 struct PathList {
@@ -192,7 +187,7 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     }
 
     _pxw->handler->pre_paint();
-    px_mac_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
 
     const NSRect* native_dirty = nullptr;
     NSInteger native_dirty_count = 0;
@@ -766,7 +761,7 @@ bool px_mac_send_event(px_window_t* window, px_event_t* event) {
         window->handler->pre_sleep();
         px_mac_flush_dirty_rects(window);
     }
-    px_mac_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
     return handled;
 }
 
@@ -788,19 +783,6 @@ void px_mac_flush_dirty_rects(px_window_t* window) {
         }
     }
     window->dirty.clear();
-}
-
-void px_mac_dispatch_post_event_callbacks() {
-    if (post_event_callbacks().empty()) {
-        return;
-    }
-    // Swap out first: a callback is allowed to enqueue another one, and that one belongs to the
-    // next drain, not this loop.
-    std::vector<std::function<void()>> pending;
-    pending.swap(post_event_callbacks());
-    for (const std::function<void()>& fn : pending) {
-        fn();
-    }
 }
 
 namespace {
@@ -858,7 +840,7 @@ void before_waiting_callback(CFRunLoopObserverRef observer,
         px_mac_flush_dirty_rects(window);
         update_cursor_from_tracking_rects(window);
     }
-    px_mac_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
 }
 
 }  // namespace
@@ -1198,7 +1180,7 @@ void px_set_animating(px_window_t* window, bool animating) {
 }
 
 void px_set_frame_presented_callback(px_window_t* window,
-                                     std::function<void(uint64_t, double)> callback) {
+                                     base::copyable_function<void(uint64_t, double)>&& callback) {
     if (window) {
         window->frame_presented_callback = std::move(callback);
     }
@@ -1223,14 +1205,6 @@ void px_mark_rect_dirty(px_window_t* window, rect r) {
     window->dirty.push_back(r);
 }
 
-void px_mark_dirty(px_window_t* window) {
-    if (!window) {
-        return;
-    }
-    const vec2 size = px_window_size(window);
-    px_mark_rect_dirty(window, rect{0.0, 0.0, size.x, size.y});
-}
-
 void px_set_cursor(px_window_t* window, px_cursor_t cursor) {
     if (!window) {
         return;
@@ -1247,8 +1221,4 @@ void px_reset_cursor(px_window_t* window) {
     window->cursor_locked = false;
     [window->window invalidateCursorRectsForView:window->view];
     update_cursor_from_tracking_rects(window);
-}
-
-void px_callback_after_event(std::function<void()> fn) {
-    post_event_callbacks().push_back(std::move(fn));
 }

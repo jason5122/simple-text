@@ -34,7 +34,7 @@ std::unique_ptr<CVDisplayLinkMac> CVDisplayLinkMac::create_for_display(
     return result;
 }
 
-void CVDisplayLinkMac::set_callback(TickCallback callback) {
+void CVDisplayLinkMac::set_callback(TickCallback&& callback) {
     tick_callback_ = std::move(callback);
 }
 

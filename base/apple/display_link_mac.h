@@ -1,7 +1,7 @@
 #pragma once
 
+#include "base/function.h"
 #include <CoreGraphics/CGDirectDisplay.h>
-#include <functional>
 #include <memory>
 
 namespace base::apple {
@@ -11,8 +11,8 @@ public:
     static std::unique_ptr<DisplayLinkMac> create_for_display(CGDirectDisplayID display_id);
     virtual ~DisplayLinkMac() = default;
 
-    using TickCallback = std::function<void()>;
-    virtual void set_callback(TickCallback callback) = 0;
+    using TickCallback = base::function<void()>;
+    virtual void set_callback(TickCallback&& callback) = 0;
     virtual void start() = 0;
     virtual void stop() = 0;
 };

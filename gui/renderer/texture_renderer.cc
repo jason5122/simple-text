@@ -98,7 +98,7 @@ void TextureRenderer::add_line_layout(const editor::LineLayout& line_layout,
                                       const Point& coords,
                                       const Point& min_coords,
                                       const Point& max_coords,
-                                      const std::function<Rgb(size_t)>& highlight_callback) {
+                                      base::function_ref<Rgb(size_t)> highlight_callback) {
     auto& renderer = Renderer::instance();
     auto& texture_cache = renderer.texture_cache();
     const auto metrics = renderer.font_cache().metrics(line_layout.font_id);

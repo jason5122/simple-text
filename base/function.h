@@ -1,9 +1,3 @@
-// Every wrapper is 32 bytes: a pointer to a per-callable table of static functions, then a
-// 24-byte buffer. Callables of 24 bytes or less with pointer alignment live in the buffer; larger
-// ones are heap-allocated and the buffer holds the pointer. The table pointer doubles as the
-// empty flag. There are no virtual functions: each function_value<F> instantiation builds its
-// own table as a function-local static inside make().
-
 #pragma once
 
 #include <cstddef>
@@ -118,7 +112,7 @@ public:
 protected:
     // One table per callable type, filled with function_value<F>'s static functions.
     struct vtable {
-        R (*call)(base_function* self, Args... args);
+        R (*call)(const base_function* self, Args... args);
         void (*move)(base_function* dst, base_function* src);
         void (*dtor)(base_function* self);
     };
@@ -127,7 +121,8 @@ protected:
     struct function_value;
 
     const vtable* vt_ = nullptr;
-    internal::function_storage storage_;
+    // Invoking a const wrapper can still modify the callable's captures.
+    mutable internal::function_storage storage_;
 };
 
 template <class R, class... Args>
@@ -135,7 +130,7 @@ template <class F>
 struct base_function<R(Args...)>::function_value {
     using stored = internal::stored<F>;
 
-    static R call(base_function* self, Args... args) {
+    static R call(const base_function* self, Args... args) {
         return (*stored::get(self->storage_))(std::forward<Args>(args)...);
     }
 
@@ -161,8 +156,7 @@ class function<R(Args...)> : public base_function<R(Args...)> {
 public:
     using base::base;
 
-    // Non-const, unlike Sublime's, so a mutable callable runs without a const_cast.
-    R operator()(Args... args) { return this->vt_->call(this, std::forward<Args>(args)...); }
+    R operator()(Args... args) const { return this->vt_->call(this, std::forward<Args>(args)...); }
 };
 
 // The call-once callable. Calling moves the callable out, runs it, and destroys it on return, so

@@ -1,10 +1,10 @@
 #pragma once
 
+#include "base/function.h"
 #include "editor/line_layout.h"
 #include "gui/renderer/shader.h"
 #include "gui/renderer/types.h"
 #include "gui/types.h"
-#include <functional>
 #include <vector>
 
 namespace gui {
@@ -27,7 +27,7 @@ public:
                          const Point& coords,
                          const Point& min_coords,
                          const Point& max_coords,
-                         const std::function<Rgb(size_t)>& highlight_callback);
+                         base::function_ref<Rgb(size_t)> highlight_callback);
     void add_image(size_t image_index, const Point& coords, const Rgb& color);
     void add_color_image(size_t image_index, const Point& coords);
     void flush(const Size& screen_size);

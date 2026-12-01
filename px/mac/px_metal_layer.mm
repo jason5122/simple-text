@@ -142,7 +142,7 @@
     }
 
     _pxw->handler->pre_paint();
-    px_mac_dispatch_post_event_callbacks();
+    dispatch_post_event_callbacks();
 
     if ([self ensureBackingWidth:width height:height]) {
         dirty.clear();
@@ -176,7 +176,7 @@
     bool resized = width != _presentedWidth || height != _presentedHeight;
     id<CAMetalDrawable> drawable = [self nextDrawable];
     uint64_t frameId = _pxw->next_frame_id;
-    std::function<void(uint64_t, double)> presentedCallback = _pxw->frame_presented_callback;
+    __block auto presentedCallback = _pxw->frame_presented_callback;
     if (drawable) {
         id<MTLTexture> destination = drawable.texture;
         id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];

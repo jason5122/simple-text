@@ -30,7 +30,7 @@ executable("buffer_conformance") {
     ":test_corpus",
     "//base",
     "//px",
-    "//ui",
+    "//text",
   ]
 }
 
@@ -42,7 +42,7 @@ executable("metrics_conformance") {
     ":test_corpus",
     "//base",
     "//px",
-    "//ui",
+    "//text",
   ]
 }
 
@@ -166,7 +166,7 @@ executable("ui_conformance") {
     ":ui_test_config",
     ":ui_test_corpus",
     "//px",
-    "//ui",
+    "//text",
   ]
 }
 

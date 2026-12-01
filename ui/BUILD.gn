@@ -1,30 +1,10 @@
 source_set("ui") {
   sources = [
-    "grapheme_shaper.cc",
-    "grapheme_shaper.h",
-    "retained_text.cc",
-    "retained_text.h",
     "window.cc",
     "window.h",
   ]
   deps = [
     "//base",
-    "//fx",
     "//px",
-    "//third_party/uni_algo",
-  ]
-}
-
-source_set("ui_unittests") {
-  testonly = true
-  sources = [
-    "grapheme_shaper_unittest.cc",
-  ]
-  deps = [
-    ":ui",
-    "//base",
-    "//fx",
-    "//px",
-    "//testing:fuzztest",
   ]
 }

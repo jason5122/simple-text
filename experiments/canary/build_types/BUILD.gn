@@ -1,33 +1,33 @@
 group("build_types") {
   deps = [
     ":build_types_demo",
-    ":greeter_module",
-    ":greeter_shared",
+    ":hello_module",
+    ":hello_shared",
   ]
 }
 
 executable("build_types_demo") {
   sources = [ "main.cc" ]
   deps = [
-    ":greeter_source_set",
-    ":greeter_static",
+    ":hello_source_set",
+    ":hello_static",
   ]
 }
 
-source_set("greeter_source_set") {
-  sources = [ "greeter_source_set.cc" ]
-  public = [ "greeter_source_set.h" ]
+source_set("hello_source_set") {
+  sources = [ "hello_source_set.cc" ]
+  public = [ "hello_source_set.h" ]
 }
 
-static_library("greeter_static") {
-  sources = [ "greeter_static.cc" ]
-  public = [ "greeter_static.h" ]
+static_library("hello_static") {
+  sources = [ "hello_static.cc" ]
+  public = [ "hello_static.h" ]
 }
 
-shared_library("greeter_shared") {
-  sources = [ "greeter_shared.cc" ]
+shared_library("hello_shared") {
+  sources = [ "hello_shared.cc" ]
 }
 
-loadable_module("greeter_module") {
-  sources = [ "greeter_module.cc" ]
+loadable_module("hello_module") {
+  sources = [ "hello_module.cc" ]
 }

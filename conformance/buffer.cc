@@ -4,8 +4,8 @@
 #include "px/gl_render_context.h"
 #include "px/px.h"
 #include "px/px_offscreen.h"
-#include "ui/grapheme_shaper.h"
-#include "ui/retained_text.h"
+#include "text/grapheme_shaper.h"
+#include "text/retained_text.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

@@ -6,7 +6,7 @@
 #if BUILDFLAG(IS_MAC)
 #include "px/metal_render_context.h"
 #endif
-#include "ui/retained_text.h"
+#include "text/retained_text.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

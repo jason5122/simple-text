@@ -1,0 +1,20 @@
+executable("editor") {
+  sources = [
+    "editor.cc",
+    "editor_control.cc",
+    "editor_control.h",
+    "find_panel.cc",
+    "find_panel.h",
+    "palette.cc",
+    "palette.h",
+    "syntax_highlighter.cc",
+    "syntax_highlighter.h",
+  ]
+
+  deps = [
+    "//base",
+    "//px",
+    "//text",
+    "//ui",
+  ]
+}

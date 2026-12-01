@@ -4,12 +4,13 @@ group("examples") {
     ":dark_mode_demo",
     ":demo",
     ":display_link_demo",
-    ":editor",
+    ":editor_demo",
     ":empty_scene",
     ":glow_demo",
     ":input_latency_demo",
     ":resize_demo",
     ":skia_demo",
+    ":sum_tree_example",
   ]
   if (is_mac) {
     deps += [ ":empty_window" ]
@@ -20,6 +21,7 @@ executable("demo") {
   sources = [ "demo.cc" ]
   deps = [
     "//px",
+    "//text",
     "//ui",
   ]
 }
@@ -28,7 +30,7 @@ executable("dark_mode_demo") {
   sources = [ "dark_mode_demo.cc" ]
   deps = [
     "//px",
-    "//ui",
+    "//text",
   ]
 }
 
@@ -36,7 +38,7 @@ executable("control_char_demo") {
   sources = [ "control_char_demo.cc" ]
   deps = [
     "//px",
-    "//ui",
+    "//text",
   ]
 }
 
@@ -52,14 +54,16 @@ executable("display_link_demo") {
   sources = [ "display_link_demo.cc" ]
   deps = [
     "//px",
+    "//text",
     "//ui",
   ]
 }
 
-executable("editor") {
-  sources = [ "editor.cc" ]
+executable("editor_demo") {
+  sources = [ "editor_demo.cc" ]
   deps = [
     "//px",
+    "//text",
     "//ui",
   ]
 }
@@ -67,6 +71,7 @@ executable("input_latency_demo") {
   sources = [ "input_latency_demo.cc" ]
   deps = [
     "//px",
+    "//text",
     "//ui",
   ]
 }
@@ -87,6 +92,11 @@ executable("resize_demo") {
 executable("empty_scene") {
   sources = [ "empty_scene.cc" ]
   deps = [ "//px" ]
+}
+
+executable("sum_tree_example") {
+  sources = [ "sum_tree_example.cc" ]
+  deps = [ "//text" ]
 }
 
 if (is_mac) {

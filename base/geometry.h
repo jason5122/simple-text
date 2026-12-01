@@ -19,6 +19,9 @@ struct rect {
 
     constexpr double right() const { return x + w; }
     constexpr double bottom() const { return y + h; }
+    constexpr bool contains(vec2 point) const {
+        return point.x >= x && point.x < right() && point.y >= y && point.y < bottom();
+    }
     constexpr bool empty() const { return w <= 0.0 || h <= 0.0; }
 };
 

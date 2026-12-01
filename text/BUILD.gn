@@ -1,0 +1,60 @@
+source_set("text") {
+  sources = [
+    "grapheme_shaper.cc",
+    "grapheme_shaper.h",
+    "px_unicode_font.cc",
+    "px_unicode_font.h",
+    "retained_text.cc",
+    "retained_text.h",
+    "rope.cc",
+    "rope.h",
+    "sum_tree.h",
+    "sum_tree_svg.h",
+    "text_buffer.cc",
+    "text_buffer.h",
+    "text_buffer_view.cc",
+    "text_buffer_view.h",
+    "text_layout.cc",
+    "text_layout.h",
+    "unicode_font.h",
+  ]
+
+  public_deps = [ "//experiments/function" ]
+
+  deps = [
+    "//base",
+    "//fx",
+    "//px",
+    "//third_party/uni_algo",
+  ]
+}
+
+source_set("text_unittests") {
+  testonly = true
+
+  sources = [
+    "grapheme_shaper_unittest.cc",
+    "px_unicode_font_unittest.cc",
+    "rope_unittest.cc",
+    "sum_tree_unittest.cc",
+    "text_buffer_unittest.cc",
+    "text_buffer_view_unittest.cc",
+  ]
+
+  deps = [
+    ":text",
+    "//base",
+    "//fx",
+    "//px",
+    "//testing:fuzztest",
+  ]
+}
+
+executable("rope_perftest") {
+  sources = [ "rope_perftest.cc" ]
+
+  deps = [
+    ":text",
+    "//base",
+  ]
+}

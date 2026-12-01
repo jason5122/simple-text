@@ -11,7 +11,7 @@
 // from there to the paint, and from the paint to the frame reaching the glass.
 
 #include "px/px.h"
-#include "ui/retained_text.h"
+#include "text/retained_text.h"
 #include "ui/window.h"
 #include <algorithm>
 #include <cmath>

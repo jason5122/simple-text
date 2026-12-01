@@ -4,7 +4,7 @@
 // actual draw rate, which is where overproduction shows up.
 
 #include "px/px.h"
-#include "ui/retained_text.h"
+#include "text/retained_text.h"
 #include "ui/window.h"
 #include <algorithm>
 #include <array>

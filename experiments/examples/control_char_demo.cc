@@ -1,5 +1,5 @@
 #include "px/px.h"
-#include "ui/grapheme_shaper.h"
+#include "text/grapheme_shaper.h"
 #include <initializer_list>
 #include <memory>
 #include <string>

@@ -1,7 +1,7 @@
 #include "base/unicode.h"
 #include "build/build_config.h"
 #include "px/px.h"
-#include "ui/grapheme_shaper.h"
+#include "text/grapheme_shaper.h"
 #include <algorithm>
 #include <cerrno>
 #include <cmath>

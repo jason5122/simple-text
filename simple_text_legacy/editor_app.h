@@ -2,7 +2,7 @@
 
 #include "build/build_config.h"
 #include "gui/platform/app.h"
-#include "simple_text/editor_window.h"
+#include "simple_text_legacy/editor_window.h"
 #include <vector>
 
 namespace gui {

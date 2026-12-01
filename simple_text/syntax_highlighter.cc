@@ -1,5 +1,4 @@
-#include "experiments/editor/syntax_highlighter.h"
-
+#include "simple_text/syntax_highlighter.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>

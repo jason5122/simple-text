@@ -1,6 +1,5 @@
-#include "experiments/editor/palette.h"
-
-#include "experiments/editor/syntax_highlighter.h"
+#include "simple_text/palette.h"
+#include "simple_text/syntax_highlighter.h"
 
 namespace editor {
 

@@ -2,7 +2,6 @@
 
 #include "text/retained_text.h"
 #include "text/text_buffer.h"
-
 #include <array>
 #include <string>
 #include <string_view>

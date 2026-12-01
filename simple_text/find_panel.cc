@@ -1,8 +1,6 @@
-#include "experiments/editor/find_panel.h"
-
-#include "experiments/editor/palette.h"
+#include "simple_text/find_panel.h"
+#include "simple_text/palette.h"
 #include "ui/window.h"
-
 #include <algorithm>
 
 namespace editor {

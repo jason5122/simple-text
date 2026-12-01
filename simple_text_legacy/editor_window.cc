@@ -4,8 +4,8 @@
 #include "gui/widget/container/vertical_resizing_widget.h"
 #include "gui/widget/debug/atlas_widget.h"
 #include "gui/widget/find_panel_widget.h"
-#include "simple_text/editor_app.h"
-#include "simple_text/editor_window.h"
+#include "simple_text_legacy/editor_app.h"
+#include "simple_text_legacy/editor_window.h"
 #include <format>
 #include <spdlog/spdlog.h>
 #include <string>

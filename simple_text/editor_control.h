@@ -1,7 +1,7 @@
 #pragma once
 
-#include "experiments/editor/find_panel.h"
-#include "experiments/editor/palette.h"
+#include "simple_text/find_panel.h"
+#include "simple_text/palette.h"
 #include "text/px_unicode_font.h"
 #include "text/retained_text.h"
 #include "text/text_buffer_view.h"

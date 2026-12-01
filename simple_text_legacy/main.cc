@@ -1,5 +1,5 @@
 #include "build/build_config.h"
-#include "simple_text/editor_app.h"
+#include "simple_text_legacy/editor_app.h"
 
 namespace {
 

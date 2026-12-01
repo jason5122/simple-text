@@ -971,15 +971,7 @@ int main(int argc, char** argv) {
 
     px_font_t* sidebar_title_font = px_create_font("system", kSidebarTitleFontSize, PX_FONT_BOLD);
     px_font_t* sidebar_font = px_create_font("system", kSidebarFontSize);
-    // EDITOR_FONT_SIZE starts the body font at that size.
-    float body_font_size = kMainFontSize;
-    if (const char* requested = std::getenv("EDITOR_FONT_SIZE")) {
-        float parsed = std::strtof(requested, nullptr);
-        if (parsed > 0.0f) {
-            body_font_size = parsed;
-        }
-    }
-    EditorControl root(&window, sidebar_title_font, sidebar_font, body_font_size);
+    EditorControl root(&window, sidebar_title_font, sidebar_font, kMainFontSize);
     window.set_root_control(&root);
     window.set_maximized(true);
     window.show();

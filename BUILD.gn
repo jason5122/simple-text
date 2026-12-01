@@ -2,6 +2,7 @@ group("all") {
   deps = [
     "//conformance",
     "//simple_text",
+    "//simple_text_legacy",
 
     # TODO: Think about how we should structure perf tests. Loose executables
     # are probably fine, but we need to organize them somehow.
@@ -27,7 +28,6 @@ group("tests") {
 group("experiments") {
   deps = [
     "//experiments/canary",
-    "//experiments/editor",
     "//experiments/examples",
     "//experiments/playground",
   ]

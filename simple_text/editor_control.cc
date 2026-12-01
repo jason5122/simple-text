@@ -1,9 +1,7 @@
-#include "experiments/editor/editor_control.h"
-
-#include "experiments/editor/palette.h"
-#include "experiments/editor/syntax_highlighter.h"
+#include "simple_text/editor_control.h"
+#include "simple_text/palette.h"
+#include "simple_text/syntax_highlighter.h"
 #include "text/text_buffer.h"
-
 #include <algorithm>
 #include <cmath>
 #include <utility>

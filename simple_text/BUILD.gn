@@ -1,16 +1,20 @@
 common_sources = [
-  "editor_app.cc",
-  "editor_app.h",
-  "editor_window.cc",
-  "editor_window.h",
-  "main.cc",
+  "editor.cc",
+  "editor_control.cc",
+  "editor_control.h",
+  "find_panel.cc",
+  "find_panel.h",
+  "palette.cc",
+  "palette.h",
+  "syntax_highlighter.cc",
+  "syntax_highlighter.h",
 ]
 
 common_deps = [
   "//base",
-  "//gl",
-  "//gui",
-  "//third_party/spdlog",
+  "//px",
+  "//text",
+  "//ui",
 ]
 
 if (is_mac) {

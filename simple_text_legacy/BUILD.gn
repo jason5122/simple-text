@@ -1,0 +1,47 @@
+common_sources = [
+  "editor_app.cc",
+  "editor_app.h",
+  "editor_window.cc",
+  "editor_window.h",
+  "main.cc",
+]
+
+common_deps = [
+  "//base",
+  "//gl",
+  "//gui",
+  "//third_party/spdlog",
+]
+
+if (is_mac) {
+  import("//build/config/mac/mac_app_bundle.gni")
+
+  mac_app_bundle("simple_text_legacy") {
+    output_name = "Simple Text Legacy"
+    info_plist = "resources/Info.plist"
+
+    sources = common_sources
+    deps = common_deps
+
+    bundle_deps = [ ":icon" ]
+  }
+
+  # Regenerate in resources/ with `iconutil -c icns -o app.icns app.iconset`.
+  bundle_data("icon") {
+    sources = [ "resources/app.icns" ]
+    outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+  }
+} else if (is_linux) {
+  executable("simple_text_legacy") {
+    sources = common_sources
+    deps = common_deps
+  }
+} else if (is_win) {
+  executable("simple_text_legacy") {
+    sources = common_sources
+    deps = common_deps
+
+    configs -= [ "//build/config/win:console" ]
+    configs += [ "//build/config/win:windowed" ]
+  }
+}

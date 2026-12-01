@@ -1,6 +1,3 @@
-import("//build/config/mac/icon.gni")
-import("//build/config/mac/mac_app_bundle.gni")
-
 common_sources = [
   "editor_app.cc",
   "editor_app.h",
@@ -17,20 +14,23 @@ common_deps = [
 ]
 
 if (is_mac) {
+  import("//build/config/mac/mac_app_bundle.gni")
+
   mac_app_bundle("simple_text") {
     output_name = "Simple Text"
-    bundle_identifier = "com.jason5122.simple-text"
     info_plist = "resources/Info.plist"
 
     sources = common_sources
     deps = common_deps
 
-    # deps += [ ":icon" ]
+    bundle_deps = [ ":icon" ]
   }
 
-  # icon("icon") {
-  #   sources = [ "resources/app.iconset" ]
-  # }
+  # Regenerate in resources/ with `iconutil -c icns -o app.icns app.iconset`.
+  bundle_data("icon") {
+    sources = [ "resources/app.icns" ]
+    outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+  }
 } else if (is_linux) {
   executable("simple_text") {
     sources = common_sources

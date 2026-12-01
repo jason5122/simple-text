@@ -18,10 +18,8 @@
 #
 #   - substitutions (optional)
 #
-#       a scope defining variable substitutions to perform when merging the
-#       Property List files (i.e. if scope define foo = "bar", occurences
-#       of $(foo) in any string in a property list will be replaced by
-#       bar)
+#       a scope of substitutions for plist string values. For example,
+#       foo = "bar" replaces ${foo} with bar.
 #
 template("merge_plist") {
   assert(defined(invoker.output) && invoker.output != "",

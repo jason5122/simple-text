@@ -1,6 +1,5 @@
 """
-Merges multiple Apple Property List files (.plist) and perform variables
-substitutions $(VARIABLE) in the Property List string values.
+Merges Apple property lists (.plist) and expands ${VARIABLE} in string values.
 """
 
 import argparse
@@ -11,7 +10,7 @@ import plistlib
 
 
 # Pattern representing a variable to substitute in a string value.
-VARIABLE_PATTERN = re.compile(r'\$\(([^)]*)\)')
+VARIABLE_PATTERN = re.compile(r'\$\{([^}]*)\}')
 
 
 def load_plist(plist_path):

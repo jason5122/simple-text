@@ -71,6 +71,8 @@ if (is_win) {
   _linker_configs += [ "//build/config/win:console" ]
 }
 
+default_executable_configs = default_compiler_configs + _linker_configs
+
 set_defaults("static_library") {
   configs = default_compiler_configs
 }
@@ -84,7 +86,7 @@ set_defaults("loadable_module") {
   configs = default_compiler_configs
 }
 set_defaults("executable") {
-  configs = default_compiler_configs + _linker_configs
+  configs = default_executable_configs
 }
 
 set_default_toolchain("//build/toolchain/$target_os:clang")

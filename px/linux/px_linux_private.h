@@ -40,6 +40,7 @@ struct px_window_t {
     GdkCursor* cursor_handle = nullptr;
     // px_set_cursor holds the cursor until px_reset_cursor; pointer and focus events leave it
     // alone meanwhile instead of asking the handler. ST keeps the inverse flag at +0x188.
+    px_cursor_regions cursor_regions;
     bool cursor_locked = false;
 
     // Pending regions in window-space points, drained into gtk_widget_queue_draw_area.

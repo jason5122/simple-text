@@ -21,6 +21,8 @@ float px_unicode_font::ascent() { return metrics_.ascent; }
 
 float px_unicode_font::descent() { return metrics_.descent; }
 
+float px_unicode_font::height() { return metrics_.line_height; }
+
 float px_unicode_font::string_width(std::string_view utf8) { return shaper_.measure_string(utf8); }
 
 float px_unicode_font::measure(char32_t code_point) { return shaper_.measure_glyph(code_point); }

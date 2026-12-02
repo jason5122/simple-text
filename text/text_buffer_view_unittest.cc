@@ -1,81 +1,45 @@
 #include "text/text_buffer_view.h"
 
-#include "text/rope.h"
+#include "base/geometry.h"
+#include "text/mock_unicode_font.h"
 #include "text/text_buffer.h"
-#include "text/text_layout.h"
-#include "text/unicode_font.h"
 
-#include <cstddef>
 #include <gtest/gtest.h>
 #include <memory>
-#include <string_view>
+#include <optional>
 
 namespace text {
 
-namespace {
+// With MockUnicodeFont at an em of 10, a code point is 10 wide and a line 20 high.
 
-// After Sublime's MockUnicodeFont: every code point is one em wide, so a stretch of text is as
-// wide as its length in code points times the em.
-class MockUnicodeFont : public UnicodeFont {
-public:
-    explicit MockUnicodeFont(float em) : em_{em} {}
-
-    float em_width() override { return em_; }
-    bool is_monospace() override { return true; }
-    float ascent() override { return em_; }
-    float descent() override { return em_ / 2; }
-    float string_width(std::string_view utf8) override {
-        size_t code_points = 0;
-        for (char c : utf8) code_points += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
-        return em_ * static_cast<float>(code_points);
-    }
-    float measure(char32_t) override { return em_; }
-    rect extents(char32_t) override { return {0, -ascent(), em_, ascent() + descent()}; }
-    void draw(px_render_context*, vec2, std::string_view, color, bool, color, bool, float, float)
-        override {}
-    void begin(bool) override {}
-    void end() override {}
-
-private:
-    float em_;
-};
-
-}  // namespace
-
-TEST(TextLayoutTest, MeasuresEveryLineAndFindsTheWidest) {
+TEST(TextBufferViewTest, LayoutExtentsAreTheWidestLinesWidthAndTheHeightOfEveryLine) {
     MockUnicodeFont font(10);
-    Rope text("ab\ncdef\ng");
+    auto buffer = std::make_shared<TextBuffer>("ab\ncdef\ng");
 
-    TextLayout layout(text, &font);
+    TextBufferView view(buffer, &font);
 
-    EXPECT_FLOAT_EQ(layout.line_width(0), 20);
-    EXPECT_FLOAT_EQ(layout.line_width(1), 40);
-    EXPECT_FLOAT_EQ(layout.line_width(2), 10);
-    EXPECT_FLOAT_EQ(layout.width(), 40);
-    EXPECT_EQ(layout.widest_line(), 1u);
+    vec2 extents = view.layout_extents();
+    EXPECT_DOUBLE_EQ(extents.x, 40);
+    EXPECT_DOUBLE_EQ(extents.y, 60);
 }
 
-TEST(TextLayoutTest, EmptyTextIsOneLineOfNoWidth) {
+TEST(TextBufferViewTest, MapsAnOffsetToWhereItIsDrawn) {
     MockUnicodeFont font(10);
-    Rope text;
+    auto buffer = std::make_shared<TextBuffer>("ab\ncdef");
+    TextBufferView view(buffer, &font);
 
-    TextLayout layout(text, &font);
+    vec2 e = view.offset_to_layout(5);
 
-    EXPECT_FLOAT_EQ(layout.line_width(0), 0);
-    EXPECT_FLOAT_EQ(layout.width(), 0);
-    EXPECT_EQ(layout.widest_line(), 0u);
+    EXPECT_DOUBLE_EQ(e.x, 20);
+    EXPECT_DOUBLE_EQ(e.y, 20);
 }
 
-// With an em of 10, tab stops fall every 40.
-TEST(TextLayoutTest, TabEndsAtTheNextTabStop) {
+TEST(TextBufferViewTest, MapsAPositionToTheNearestOffset) {
     MockUnicodeFont font(10);
-    Rope text("\tb\na\tb\nabcd\tb");
+    auto buffer = std::make_shared<TextBuffer>("ab\ncdef");
+    TextBufferView view(buffer, &font);
 
-    TextLayout layout(text, &font);
-
-    EXPECT_FLOAT_EQ(layout.line_width(0), 50);  // The tab ends at 40.
-    EXPECT_FLOAT_EQ(layout.line_width(1), 50);  // So does this one, from 10.
-    EXPECT_FLOAT_EQ(layout.line_width(2), 90);  // From 40, the next stop is 80.
+    EXPECT_EQ(view.layout_to_offset({22, 25}), 5u);
 }
 
 TEST(TextBufferViewTest, FollowsAnInsertThatAddsALine) {
@@ -86,10 +50,15 @@ TEST(TextBufferViewTest, FollowsAnInsertThatAddsALine) {
     buffer->insert(2, "XYZ\nW");
 
     ASSERT_EQ(buffer->text().str(), "abXYZ\nW\ncd");
-    EXPECT_FLOAT_EQ(view.layout().line_width(0), 50);
-    EXPECT_FLOAT_EQ(view.layout().line_width(1), 10);
-    EXPECT_FLOAT_EQ(view.layout().line_width(2), 20);
-    EXPECT_FLOAT_EQ(view.layout().width(), 50);
+    vec2 extents = view.layout_extents();
+    vec2 end_of_w = view.offset_to_layout(7);
+    vec2 end_of_cd = view.offset_to_layout(10);
+    EXPECT_DOUBLE_EQ(extents.x, 50);
+    EXPECT_DOUBLE_EQ(extents.y, 60);
+    EXPECT_DOUBLE_EQ(end_of_w.x, 10);
+    EXPECT_DOUBLE_EQ(end_of_w.y, 20);
+    EXPECT_DOUBLE_EQ(end_of_cd.x, 20);
+    EXPECT_DOUBLE_EQ(end_of_cd.y, 40);
 }
 
 TEST(TextBufferViewTest, FollowsAnEraseThatJoinsLines) {
@@ -100,8 +69,9 @@ TEST(TextBufferViewTest, FollowsAnEraseThatJoinsLines) {
     buffer->erase(1, 6);
 
     ASSERT_EQ(buffer->text().str(), "aef");
-    EXPECT_FLOAT_EQ(view.layout().line_width(0), 30);
-    EXPECT_FLOAT_EQ(view.layout().width(), 30);
+    vec2 extents = view.layout_extents();
+    EXPECT_DOUBLE_EQ(extents.x, 30);
+    EXPECT_DOUBLE_EQ(extents.y, 20);
 }
 
 TEST(TextBufferViewTest, ViewsOfOneBufferEachMeasureInTheirOwnFont) {
@@ -113,8 +83,21 @@ TEST(TextBufferViewTest, ViewsOfOneBufferEachMeasureInTheirOwnFont) {
 
     buffer->insert(2, "c");
 
-    EXPECT_FLOAT_EQ(small_view.layout().width(), 30);
-    EXPECT_FLOAT_EQ(large_view.layout().width(), 60);
+    EXPECT_DOUBLE_EQ(small_view.layout_extents().x, 30);
+    EXPECT_DOUBLE_EQ(large_view.layout_extents().x, 60);
+}
+
+TEST(TextBufferViewTest, AViewOutlivesOneCreatedBeforeIt) {
+    MockUnicodeFont small(10);
+    MockUnicodeFont large(20);
+    auto buffer = std::make_shared<TextBuffer>("abc");
+    std::optional<TextBufferView> first(std::in_place, buffer, &small);
+    TextBufferView second(buffer, &large);
+
+    first.reset();
+    buffer->insert(3, "d");
+
+    EXPECT_DOUBLE_EQ(second.layout_extents().x, 80);
 }
 
 TEST(TextBufferViewTest, LayoutTracksIntermediateEditsInsideAnAction) {
@@ -123,16 +106,16 @@ TEST(TextBufferViewTest, LayoutTracksIntermediateEditsInsideAnAction) {
     TextBufferView view(buffer, &font);
     buffer->beginAction();
     buffer->replace(0, 1, "ccc\nd");
-    EXPECT_FLOAT_EQ(view.layout().width(), 30);
+    EXPECT_DOUBLE_EQ(view.layout_extents().x, 30);
     TextBufferView second(buffer, &font);
     buffer->erase(3, 6);
     buffer->endAction();
     EXPECT_EQ(buffer->text().str(), "cccbb");
-    EXPECT_FLOAT_EQ(view.layout().width(), 50);
-    EXPECT_FLOAT_EQ(second.layout().width(), 50);
+    EXPECT_DOUBLE_EQ(view.layout_extents().x, 50);
+    EXPECT_DOUBLE_EQ(second.layout_extents().x, 50);
 }
 
-TEST(TextBufferViewTest, SetFontMeasuresAgainInTheNewFont) {
+TEST(TextBufferViewTest, SetFontLaysTheTextOutAgainInTheNewFont) {
     MockUnicodeFont small(10);
     MockUnicodeFont large(20);
     auto buffer = std::make_shared<TextBuffer>("ab\ncdef");
@@ -140,8 +123,12 @@ TEST(TextBufferViewTest, SetFontMeasuresAgainInTheNewFont) {
 
     view.set_font(&large);
 
-    EXPECT_FLOAT_EQ(view.layout().line_width(0), 40);
-    EXPECT_FLOAT_EQ(view.layout().width(), 80);
+    vec2 extents = view.layout_extents();
+    vec2 e = view.offset_to_layout(5);
+    EXPECT_DOUBLE_EQ(extents.x, 80);
+    EXPECT_DOUBLE_EQ(extents.y, 80);
+    EXPECT_DOUBLE_EQ(e.x, 40);
+    EXPECT_DOUBLE_EQ(e.y, 40);
 }
 
 TEST(TextBufferViewTest, KeepsItsBufferAlive) {

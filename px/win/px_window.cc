@@ -84,22 +84,31 @@ PathList& drop_paths() {
 HCURSOR win_cursor(px_cursor_t cursor) {
     const wchar_t* name = IDC_ARROW;
     switch (cursor) {
+    case PX_CURSOR_INVERSE_IBEAM:
     case PX_CURSOR_IBEAM:
         name = IDC_IBEAM;
         break;
     case PX_CURSOR_CROSSHAIR:
         name = IDC_CROSS;
         break;
+    case PX_CURSOR_OPEN_HAND:
     case PX_CURSOR_POINTING_HAND:
         name = IDC_HAND;
         break;
+    case PX_CURSOR_RESIZE_LEFT:
+    case PX_CURSOR_RESIZE_RIGHT:
     case PX_CURSOR_RESIZE_LEFT_RIGHT:
         name = IDC_SIZEWE;
         break;
+    case PX_CURSOR_RESIZE_UP:
+    case PX_CURSOR_RESIZE_DOWN:
     case PX_CURSOR_RESIZE_UP_DOWN:
         name = IDC_SIZENS;
         break;
     case PX_CURSOR_ARROW:
+        break;
+    default:
+        name = IDC_HAND;
         break;
     }
     return LoadCursorW(nullptr, name);
@@ -219,18 +228,11 @@ void paint_window(px_window_t* window) {
 
         glViewport(0, 0, static_cast<GLsizei>(device.x), static_cast<GLsizei>(device.y));
 
-        const rect paint_bounds = gl_render_context::normalize_dirty_rects(&dirty, bounds);
-        if (!window->has_stencil && dirty.size() > 1) {
-            // Without stencil the bounding scissor is the only exact clip available. Treat its
-            // clean gaps as damaged too, making the fallback conservative rather than corrupting
-            // pixels the application still considers preserved.
-            dirty.clear();
-            dirty.push_back(paint_bounds);
-        }
-        gl_render_context rc(device, scale, dirty.data(), static_cast<int>(dirty.size()),
-                             window->has_stencil, platform_value);
-        window->handler->paint(&rc, rc.paint_bounds(), dirty.data(),
-                               static_cast<int>(dirty.size()));
+        const rect paint_bounds = px_normalize_dirty_rects(dirty, bounds, window->has_stencil);
+
+        gl_render_context rc(device, scale, paint_bounds, dirty.data(),
+                             static_cast<int>(dirty.size()), window->has_stencil, platform_value);
+        window->handler->paint(&rc, paint_bounds, dirty.data(), static_cast<int>(dirty.size()));
         rc.finish();
 
         // Single-buffered: glFlush is the whole presentation step. ST imports no SwapBuffers.
@@ -249,11 +251,10 @@ void paint_window(px_window_t* window) {
             window->handler->pre_paint();
             dispatch_post_event_callbacks();
 
-            const rect paint_bounds = gl_render_context::normalize_dirty_rects(&dirty, bounds);
+            const rect paint_bounds = px_normalize_dirty_rects(dirty, bounds);
 
             static std::vector<uint32_t> pixels;
             pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
-            const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint32_t);
             const recti pixel_clip{
                 std::max(0, static_cast<int>(std::floor(paint_bounds.x * scale))),
                 std::max(0, static_cast<int>(std::floor(paint_bounds.y * scale))),
@@ -261,7 +262,7 @@ void paint_window(px_window_t* window) {
                 std::min(height, static_cast<int>(std::ceil(paint_bounds.bottom() * scale))),
             };
 
-            skia_render_context rc(px_pixel_buffer{pixels.data(), width, height, row_bytes},
+            skia_render_context rc(px_pixel_buffer{pixels.data(), width, height, width},
                                    pixel_clip, scale, platform_value);
             if (rc.valid()) {
                 window->handler->paint(&rc, paint_bounds, dirty.data(),
@@ -606,8 +607,7 @@ LRESULT CALLBACK px_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         POINT screen{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd, &screen);
 
-        const double delta =
-            static_cast<double>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * 16.0 * 3.0;
+        const double steps = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
 
         px_event_t e{};
         e.type = PX_EVENT_SCROLL;
@@ -616,7 +616,8 @@ LRESULT CALLBACK px_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         e.precise_scroll = false;
         // A positive WM_MOUSEWHEEL delta means "away from the user", which matches the macOS
         // convention of positive dy scrolling content up.
-        e.scroll_delta = message == WM_MOUSEWHEEL ? vec2{0.0, delta} : vec2{-delta, 0.0};
+        e.wheel_delta = message == WM_MOUSEWHEEL ? vec2{0, -steps} : vec2{steps, 0};
+        e.scroll_delta = {-48.0 * e.wheel_delta.x, -48.0 * e.wheel_delta.y};
         px_win_send_event(window, &e);
         return 0;
     }
@@ -639,8 +640,9 @@ LRESULT CALLBACK px_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 ScreenToClient(hwnd, &cursor);
                 window->cursor =
                     window->handler
-                        ? window->handler->calculate_cursor(
-                              vec2{cursor.x / window->dpi_scale, cursor.y / window->dpi_scale})
+                        ? window->cursor_regions.cursor_at(
+                              {cursor.x / window->dpi_scale, cursor.y / window->dpi_scale},
+                              *window->handler)
                         : PX_CURSOR_ARROW;
             }
             SetCursor(win_cursor(window->cursor));
@@ -752,6 +754,7 @@ LRESULT CALLBACK px_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         e.pos = pos;
         e.paths = drop_paths().data();
         e.path_count = drop_paths().count();
+        e.multiple_files = e.path_count > 1;
         px_win_send_event(window, &e);
         return 0;
     }
@@ -1030,6 +1033,11 @@ void px_mark_rect_dirty(px_window_t* window, rect r) {
     if (window && !r.empty()) {
         window->dirty.push_back(r);
     }
+}
+
+void px_set_tracking_rects(px_window_t* window, const px_tracking_rect_t* regions, int count) {
+    if (!window) return;
+    window->cursor_regions.set(regions, count);
 }
 
 void px_set_cursor(px_window_t* window, px_cursor_t cursor) {

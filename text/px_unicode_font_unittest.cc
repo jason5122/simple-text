@@ -77,6 +77,8 @@ TEST_F(PxUnicodeFontTest, ReportsThePlatformFontsMetrics) {
     EXPECT_FLOAT_EQ(font.ascent(), metrics.ascent);
     EXPECT_GT(font.descent(), 0.0f);
     EXPECT_FLOAT_EQ(font.descent(), metrics.descent);
+    EXPECT_GT(font.height(), 0.0f);
+    EXPECT_FLOAT_EQ(font.height(), metrics.line_height);
 }
 
 TEST_F(PxUnicodeFontTest, StringWidthIsTheSumOfItsCodePointsMeasures) {

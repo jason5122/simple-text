@@ -12,6 +12,7 @@
 #pragma once
 
 #include "px/px.h"
+#include "px/px_internal.h"
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -56,6 +57,7 @@ public:
     // Without a stencil only the scissor applies.
     metal_render_context(metal_frame* frame,
                          double dpi_scale,
+                         rect paint_bounds,
                          const rect* dirty,
                          int dirty_count,
                          uint32_t platform_value = 0);
@@ -70,6 +72,21 @@ public:
                           color value,
                           fx_layout* layout,
                           bool subpixel_positioning) override;
+
+    void draw_shaped_text_faded(px_font_t* font,
+                                vec2 position,
+                                color value,
+                                fx_layout* layout,
+                                bool subpixel_positioning,
+                                float start,
+                                float end) override;
+    void draw_shaped_text_clipped(px_font_t* font,
+                                  vec2 position,
+                                  color value,
+                                  fx_layout* layout,
+                                  bool subpixel_positioning,
+                                  float start,
+                                  float end) override;
 
     void translate(double x, double y) override;
     void scale(double x, double y) override;
@@ -95,13 +112,6 @@ public:
     // it as a final safety net.
     void finish();
 
-    // The logical bounding union supplied to px_window_event_handler::paint.
-    rect paint_bounds() const { return paint_bounds_; }
-
-    // ST replaces more than 128 dirty rectangles with their union before rendering. Platform paint
-    // paths call this after any framebuffer-resize full invalidation and before constructing us.
-    static rect normalize_dirty_rects(std::vector<rect>* dirty, rect window_bounds);
-
     // Discards atlas placements and pages on the next text draw, so a test sees the same first-use
     // upload order every time.
     static void reset_glyph_atlas_for_testing();
@@ -115,6 +125,14 @@ private:
         std::unique_ptr<metal_rect_batch> rect_batch;
     };
 
+    void draw_text_impl(px_font_t* font,
+                        vec2 position,
+                        color value,
+                        fx_layout* layout,
+                        bool subpixel_positioning,
+                        px_text_render_type type,
+                        float start,
+                        float end);
     recti device_rect(rect area) const;
     rect transformed_rect(rect area) const;
     void apply_clip();
@@ -122,7 +140,6 @@ private:
 
     metal_frame* frame_ = nullptr;
     vec2 device_size_;
-    rect paint_bounds_;
     recti clip_;
     double dpi_scale_ = 1.0;
     uint32_t platform_value_ = 0;
@@ -142,14 +159,13 @@ private:
 id<MTLDevice> metal_render_device();
 id<MTLCommandQueue> metal_render_command_queue();
 
-// Opens a render pass on `command_buffer` into `color`, a BGRA8Unorm render target at least
-// `device_size` pixels in each dimension. Its contents are loaded, not cleared: dirty regions are
-// repainted on top of the previous frame. `stencil` may be nil, in which case dirty rectangles
-// are honored only through the coarse scissor; when present it is cleared at the start of the
-// pass. Returns null if the pass could not be created.
+// Opens a pass on the visible device_size of a BGRA8Unorm texture. The pass loads the
+// previous color, or clears it to black when requested. An optional stencil texture
+// holds the disjoint damage mask and is cleared at the start of each pass.
 std::unique_ptr<metal_frame> metal_frame_begin(id<MTLCommandBuffer> command_buffer,
                                                id<MTLTexture> color,
                                                id<MTLTexture> stencil,
-                                               vec2 device_size);
+                                               vec2 device_size,
+                                               bool clear_to_black = false);
 
 #endif

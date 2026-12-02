@@ -15,7 +15,6 @@
 
 namespace {
 
-constexpr int kMaximumDirtyRects = 128;
 constexpr MTLPixelFormat kColorFormat = MTLPixelFormatBGRA8Unorm;
 constexpr MTLPixelFormat kStencilFormat = MTLPixelFormatStencil8;
 
@@ -25,24 +24,6 @@ constexpr MTLPixelFormat kStencilFormat = MTLPixelFormatStencil8;
 constexpr size_t kUploadChunkBytes = 256 * 1024;
 constexpr size_t kUploadPoolLimit = 32;
 constexpr size_t kUploadAlignment = 256;
-
-rect intersect_rect(rect a, rect b) {
-    const double left = std::max(a.x, b.x);
-    const double top = std::max(a.y, b.y);
-    const double right = std::min(a.right(), b.right());
-    const double bottom = std::min(a.bottom(), b.bottom());
-    return rect{left, top, std::max(0.0, right - left), std::max(0.0, bottom - top)};
-}
-
-rect union_rect(rect a, rect b) {
-    if (a.empty()) return b;
-    if (b.empty()) return a;
-    const double left = std::min(a.x, b.x);
-    const double top = std::min(a.y, b.y);
-    const double right = std::max(a.right(), b.right());
-    const double bottom = std::max(a.bottom(), b.bottom());
-    return rect{left, top, right - left, bottom - top};
-}
 
 recti intersect_recti(recti a, recti b) {
     recti result{std::max(a.left, b.left), std::max(a.top, b.top), std::min(a.right, b.right),
@@ -75,6 +56,18 @@ struct glyph_instance_data {
 };
 static_assert(sizeof(glyph_instance_data) == 3 * sizeof(float) * 4);
 
+struct batch_key {
+    id<MTLTexture> texture;
+    bool colored;
+    px_text_render_type type;
+    bool operator==(const batch_key&) const = default;
+};
+
+struct texture_batch_group {
+    batch_key key;
+    std::vector<glyph_instance_data> instances;
+};
+
 struct glyph_vertex_uniforms {
     float viewport[2];
     float texture_size;
@@ -83,6 +76,7 @@ struct glyph_vertex_uniforms {
 
 struct glyph_fragment_uniforms {
     uint32_t colored;
+    px_text_render_type effect;
 };
 
 constexpr const char* kShaderSource =
@@ -344,7 +338,8 @@ struct metal_frame::impl {
     id<MTLRenderCommandEncoder> encoder = nil;
     vec2 device_size;
     bool has_stencil = false;
-    bool ended = false;
+    int text_batch_depth = 0;
+    std::vector<texture_batch_group> text_groups;
 
     // Bump allocator over pooled shared buffers.
     std::vector<id<MTLBuffer>> buffers;
@@ -390,10 +385,9 @@ struct metal_frame::impl {
     }
 
     void end() {
-        if (ended) {
+        if (!encoder) {
             return;
         }
-        ended = true;
         [encoder endEncoding];
         encoder = nil;
         pipeline = nil;
@@ -434,7 +428,8 @@ id<MTLCommandQueue> metal_render_command_queue() { return device_state().queue()
 std::unique_ptr<metal_frame> metal_frame_begin(id<MTLCommandBuffer> command_buffer,
                                                id<MTLTexture> color,
                                                id<MTLTexture> stencil,
-                                               vec2 device_size) {
+                                               vec2 device_size,
+                                               bool clear_to_black) {
     const double width = std::floor(device_size.x);
     const double height = std::floor(device_size.y);
     if (!command_buffer || !color || width < 1.0 || height < 1.0 ||
@@ -445,7 +440,8 @@ std::unique_ptr<metal_frame> metal_frame_begin(id<MTLCommandBuffer> command_buff
 
     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = color;
-    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    pass.colorAttachments[0].loadAction = clear_to_black ? MTLLoadActionClear : MTLLoadActionLoad;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     if (stencil) {
         pass.stencilAttachment.texture = stencil;
@@ -527,40 +523,11 @@ class metal_text_render_state {
 public:
     void request_reset() { reset_requested_.store(true, std::memory_order_release); }
 
-    void begin_batch(metal_frame* frame) {
-        if (batch_depth_++ == 0) {
-            batch_frame_ = frame;
-            batch_groups_.clear();
-        }
-    }
-
-    void end_batch() {
-        if (batch_depth_ == 0 || --batch_depth_ != 0) {
-            return;
-        }
-        flush_batch();
-    }
-
-    void finish_batch() {
-        if (batch_depth_ == 0) {
-            return;
-        }
-        batch_depth_ = 0;
-        flush_batch();
-        batch_frame_ = nullptr;
-    }
-
-    // Drops a batch whose frame no longer exists.
-    void abandon_batch() {
-        batch_depth_ = 0;
-        batch_frame_ = nullptr;
-        batch_groups_.clear();
-    }
-
-    void flush_pending_batch() {
-        if (batch_depth_ != 0) {
-            flush_batch();
-        }
+    void flush_batch(metal_frame* frame) {
+        if (!frame || frame->internal().text_groups.empty()) return;
+        auto& groups = frame->internal().text_groups;
+        render_groups(groups, frame);
+        groups.clear();
     }
 
     void draw(px_font_t* font,
@@ -572,20 +539,17 @@ public:
               metal_frame* frame,
               recti clip,
               bool subpixel_positioning,
-              uint32_t platform_value) {
+              uint32_t platform_value,
+              px_text_render_type type,
+              float start,
+              float end) {
         if (!frame || !device_state().usable() || !font || !font->font || layout.glyphs.empty() ||
             clip.empty()) {
             return;
         }
         if (reset_requested_.exchange(false, std::memory_order_acq_rel)) {
-            flush_batch();
-            // Pages are dropped rather than cleared in place: a frame still in flight may be
-            // sampling them, and its command buffer keeps the old textures alive until it retires.
-            for (auto& [unused, atlas] : atlas_sets_) {
-                atlas.placements.clear();
-                atlas.pages.clear();
-                atlas.active_page_count = 0;
-            }
+            // Batches retain the textures they sample, including batches in other frames.
+            atlas_sets_.clear();
         }
 
         const float raster_scale = std::max(0.01f, static_cast<float>(std::abs(scale.x)));
@@ -599,9 +563,9 @@ public:
                 std::max(1u, static_cast<unsigned>(std::ceil(line_height * raster_scale * 8.0f)));
             atlas.size = static_cast<int>(std::bit_ceil(target));
         }
-        std::vector<texture_batch_group> immediate_groups;
-        std::vector<texture_batch_group>& groups =
-            batch_depth_ != 0 ? batch_groups_ : immediate_groups;
+        auto& groups = frame->internal().text_groups;
+        const float effect_start = static_cast<float>(translation.x + start * scale.x);
+        const float effect_end = static_cast<float>(translation.x + end * scale.x);
         const double device_origin_x = translation.x + origin.x * scale.x;
         const double device_origin_y = translation.y + origin.y * scale.y;
         const float lightness =
@@ -655,17 +619,17 @@ public:
                 .height = placement->height,
                 .u = placement->u,
                 .v = placement->v,
-                .effect_start = 0.0f,
-                .effect_end = 0.0f,
+                .effect_start = effect_start,
+                .effect_end = effect_end,
             };
-            add_to_groups(
-                &groups, {.atlas = &atlas, .page = placement->page, .colored = placement->colored},
-                instance);
+            add_to_groups(&groups,
+                          {.texture = atlas.pages[placement->page].texture,
+                           .colored = placement->colored,
+                           .type = type},
+                          instance);
         }
 
-        if (batch_depth_ == 0) {
-            render_groups(immediate_groups, frame);
-        }
+        if (frame->internal().text_batch_depth == 0) flush_batch(frame);
     }
 
 private:
@@ -680,39 +644,18 @@ private:
         int size = 0;
         std::map<glyph_atlas_key, glyph_atlas_placement> placements;
         std::vector<atlas_page> pages;
-        size_t active_page_count = 0;
-    };
-
-    // Sublime's group key is the same pair (0x1002b8838); polarity only selects the cache table.
-    struct batch_key {
-        const atlas_set* atlas = nullptr;
-        int page = -1;
-        bool colored = false;
-
-        bool operator==(const batch_key&) const = default;
-    };
-
-    struct texture_batch_group {
-        batch_key key;
-        std::vector<glyph_instance_data> instances;
     };
 
     static void add_to_groups(std::vector<texture_batch_group>* groups,
                               const batch_key& key,
                               glyph_instance_data instance) {
-        auto found =
-            std::find_if(groups->begin(), groups->end(),
-                         [&key](const texture_batch_group& group) { return group.key == key; });
-        if (found == groups->end()) {
-            groups->push_back({.key = key});
-            found = std::prev(groups->end());
+        for (auto& group : *groups) {
+            if (group.key == key) {
+                group.instances.push_back(instance);
+                return;
+            }
         }
-        found->instances.push_back(instance);
-    }
-
-    void flush_batch() {
-        render_groups(batch_groups_, batch_frame_);
-        for (texture_batch_group& group : batch_groups_) group.instances.clear();
+        groups->push_back({key, {instance}});
     }
 
     // Uploads every group's instances into one contiguous allocation, then issues one instanced
@@ -747,27 +690,21 @@ private:
         for (const texture_batch_group& group : groups) {
             const size_t count = group.instances.size();
             if (count == 0) continue;
-            const atlas_set* atlas = group.key.atlas;
-            const int page = group.key.page;
-            if (!atlas || page < 0 || static_cast<size_t>(page) >= atlas->active_page_count) {
-                first += count;
-                continue;
-            }
-
             impl.set_pipeline(device_state().glyph_pipeline(group.key.colored, impl.has_stencil));
             const glyph_vertex_uniforms vertex_uniforms{
                 {static_cast<float>(impl.device_size.x), static_cast<float>(impl.device_size.y)},
-                static_cast<float>(atlas->size),
+                static_cast<float>(group.key.texture.width),
                 0.0f,
             };
-            const glyph_fragment_uniforms fragment_uniforms{group.key.colored ? 1u : 0u};
+            const glyph_fragment_uniforms fragment_uniforms{group.key.colored ? 1u : 0u,
+                                                            group.key.type};
             [encoder setVertexBufferOffset:allocation.offset + first * sizeof(glyph_instance_data)
                                    atIndex:0];
             [encoder setVertexBytes:&vertex_uniforms length:sizeof(vertex_uniforms) atIndex:1];
             [encoder setFragmentBytes:&fragment_uniforms
                                length:sizeof(fragment_uniforms)
                               atIndex:0];
-            [encoder setFragmentTexture:atlas->pages[static_cast<size_t>(page)].texture atIndex:0];
+            [encoder setFragmentTexture:group.key.texture atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
                         vertexStart:0
                         vertexCount:4
@@ -793,14 +730,6 @@ private:
     }
 
     static atlas_page* activate_page(atlas_set* atlas) {
-        if (atlas->active_page_count < atlas->pages.size()) {
-            atlas_page& page = atlas->pages[atlas->active_page_count++];
-            page.row_x = 0;
-            page.row_y = 0;
-            page.row_height = 0;
-            return &page;
-        }
-
         MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:kColorFormat
                                          width:static_cast<NSUInteger>(atlas->size)
@@ -813,7 +742,6 @@ private:
         }
         texture.label = @"px glyph atlas";
         atlas->pages.push_back({.texture = texture});
-        ++atlas->active_page_count;
         return &atlas->pages.back();
     }
 
@@ -832,9 +760,7 @@ private:
             return nullptr;
         }
 
-        atlas_page* page = atlas->active_page_count == 0
-                               ? activate_page(atlas)
-                               : &atlas->pages[atlas->active_page_count - 1];
+        atlas_page* page = atlas->pages.empty() ? activate_page(atlas) : &atlas->pages.back();
         if (!page) {
             return nullptr;
         }
@@ -851,7 +777,7 @@ private:
         }
         const int atlas_x = page->row_x;
         const int atlas_y = page->row_y;
-        const int page_index = static_cast<int>(atlas->active_page_count - 1);
+        const int page_index = static_cast<int>(atlas->pages.size() - 1);
 
         // The tile is already premultiplied BGRA, the texture's native layout. Only new regions
         // are ever written, so a frame in flight never observes a placement changing under it.
@@ -878,9 +804,6 @@ private:
 
     std::atomic<bool> reset_requested_ = false;
     std::map<std::pair<const px_font_t*, uint32_t>, atlas_set> atlas_sets_;
-    int batch_depth_ = 0;
-    metal_frame* batch_frame_ = nullptr;
-    std::vector<texture_batch_group> batch_groups_;
 };
 
 metal_text_render_state& text_render_state() {
@@ -919,30 +842,9 @@ private:
 // metal_render_context
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-rect metal_render_context::normalize_dirty_rects(std::vector<rect>* dirty, rect window_bounds) {
-    std::vector<rect> normalized;
-    normalized.reserve(dirty->size());
-    rect bounds;
-    for (rect area : *dirty) {
-        area = intersect_rect(area, window_bounds);
-        if (area.empty()) continue;
-        normalized.push_back(area);
-        bounds = union_rect(bounds, area);
-    }
-    if (normalized.empty()) {
-        normalized.push_back(window_bounds);
-        bounds = window_bounds;
-    }
-    if (normalized.size() > kMaximumDirtyRects) {
-        normalized.clear();
-        normalized.push_back(bounds);
-    }
-    dirty->swap(normalized);
-    return bounds;
-}
-
 metal_render_context::metal_render_context(metal_frame* frame,
                                            double dpi_scale,
+                                           rect paint_bounds,
                                            const rect* dirty,
                                            int dirty_count,
                                            uint32_t platform_value)
@@ -952,22 +854,7 @@ metal_render_context::metal_render_context(metal_frame* frame,
       platform_value_(platform_value),
       has_stencil_(frame && frame->has_stencil()),
       scale_{dpi_scale_, dpi_scale_} {
-    // A batch can only refer to the frame that opened it; anything left over belongs to a frame
-    // that no longer exists.
-    text_render_state().abandon_batch();
-
-    const rect full_bounds{0.0, 0.0, device_size_.x / dpi_scale_, device_size_.y / dpi_scale_};
-    if (!dirty || dirty_count <= 0) {
-        dirty = &full_bounds;
-        dirty_count = 1;
-    }
-    for (int i = 0; i < dirty_count; ++i) paint_bounds_ = union_rect(paint_bounds_, dirty[i]);
-    if (paint_bounds_.empty()) {
-        paint_bounds_ = full_bounds;
-        dirty = &full_bounds;
-        dirty_count = 1;
-    }
-    clip_ = device_rect(paint_bounds_);
+    clip_ = device_rect(paint_bounds);
 
     if (has_stencil_) {
         establish_dirty_mask(dirty, dirty_count);
@@ -1038,7 +925,7 @@ void metal_render_context::draw_rect(rect area, fill_mode fill) {
     const rect transformed = transformed_rect(area);
     const fcolor normalized = fill.color;
     if (transformed.empty() || normalized.a <= 0.0f || clip_.empty()) return;
-    text_render_state().flush_pending_batch();
+    text_render_state().flush_batch(frame_);
     if (rect_batch_) {
         rect_batch_->add(transformed, normalized);
         return;
@@ -1049,6 +936,40 @@ void metal_render_context::draw_rect(rect area, fill_mode fill) {
 
 void metal_render_context::draw_shaped_text(
     px_font_t* font, vec2 position, color value, fx_layout* layout, bool subpixel_positioning) {
+    draw_text_impl(font, position, value, layout, subpixel_positioning,
+                   px_text_render_type::normal, 0, 0);
+}
+
+void metal_render_context::draw_shaped_text_faded(px_font_t* font,
+                                                  vec2 position,
+                                                  color value,
+                                                  fx_layout* layout,
+                                                  bool subpixel_positioning,
+                                                  float start,
+                                                  float end) {
+    draw_text_impl(font, position, value, layout, subpixel_positioning, px_text_render_type::faded,
+                   start, end);
+}
+
+void metal_render_context::draw_shaped_text_clipped(px_font_t* font,
+                                                    vec2 position,
+                                                    color value,
+                                                    fx_layout* layout,
+                                                    bool subpixel_positioning,
+                                                    float start,
+                                                    float end) {
+    draw_text_impl(font, position, value, layout, subpixel_positioning,
+                   px_text_render_type::clipped, start, end);
+}
+
+void metal_render_context::draw_text_impl(px_font_t* font,
+                                          vec2 position,
+                                          color value,
+                                          fx_layout* layout,
+                                          bool subpixel_positioning,
+                                          px_text_render_type type,
+                                          float start,
+                                          float end) {
     const fcolor normalized = value;
     if (!layout || normalized.a <= 0.0f) {
         return;
@@ -1057,7 +978,7 @@ void metal_render_context::draw_shaped_text(
         rect_batch_->flush();
     }
     text_render_state().draw(font, *layout, position, normalized, translation_, scale_, frame_,
-                             clip_, subpixel_positioning, platform_value_);
+                             clip_, subpixel_positioning, platform_value_, type, start, end);
 }
 
 void metal_render_context::translate(double x, double y) {
@@ -1072,7 +993,7 @@ void metal_render_context::scale(double x, double y) {
 
 void metal_render_context::restrict_clip_rect(rect area) {
     if (rect_batch_) rect_batch_->flush();
-    text_render_state().flush_pending_batch();
+    text_render_state().flush_batch(frame_);
     clip_ = intersect_recti(clip_, device_rect(area));
     apply_clip();
 }
@@ -1090,7 +1011,7 @@ void metal_render_context::pop_state() {
     if (state_stack_.empty()) return;
     // Glyph instances do not carry a clip rectangle. Submit child text while the child scissor is
     // still active, before restoring the parent state below.
-    text_render_state().flush_pending_batch();
+    text_render_state().flush_batch(frame_);
     saved_state state = std::move(state_stack_.back());
     state_stack_.pop_back();
     if (state.has_batch_state) {
@@ -1109,7 +1030,7 @@ void metal_render_context::pop_state() {
 }
 
 void metal_render_context::begin_rect_batch() {
-    text_render_state().flush_pending_batch();
+    text_render_state().flush_batch(frame_);
     if (rect_batch_) {
         ++rect_batch_->depth;
         return;
@@ -1119,10 +1040,14 @@ void metal_render_context::begin_rect_batch() {
 
 void metal_render_context::begin_text_batch() {
     if (rect_batch_) rect_batch_->flush();
-    text_render_state().begin_batch(frame_);
+    if (frame_) ++frame_->internal().text_batch_depth;
 }
 
-void metal_render_context::end_text_batch() { text_render_state().end_batch(); }
+void metal_render_context::end_text_batch() {
+    if (frame_ && frame_->internal().text_batch_depth &&
+        --frame_->internal().text_batch_depth == 0)
+        text_render_state().flush_batch(frame_);
+}
 
 void metal_render_context::end_rect_batch() {
     if (!rect_batch_) return;
@@ -1139,8 +1064,9 @@ void metal_render_context::finish() {
     // scopes.
     while (!state_stack_.empty()) pop_state();
     rect_batch_.reset();
-    text_render_state().finish_batch();
+    text_render_state().flush_batch(frame_);
     if (frame_) frame_->end();
+    frame_ = nullptr;
 }
 
 void metal_render_context::reset_glyph_atlas_for_testing() { text_render_state().request_reset(); }

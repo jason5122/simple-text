@@ -12,13 +12,6 @@
 #include <memory>
 #include <vector>
 
-struct px_pixel_buffer {
-    void* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    size_t row_bytes = 0;
-};
-
 class skia_render_context final : public px_render_context {
 public:
     using px_render_context::draw_rect;
@@ -33,6 +26,7 @@ public:
     skia_render_context& operator=(const skia_render_context&) = delete;
 
     bool valid() const;
+    bool get_buffer(px_pixel_buffer* buffer) override;
 
     void draw_rect(rect area, fill_mode fill) override;
     void draw_shaped_text(px_font_t* font,
@@ -40,6 +34,21 @@ public:
                           color value,
                           fx_layout* layout,
                           bool subpixel_positioning) override;
+
+    void draw_shaped_text_faded(px_font_t* font,
+                                vec2 position,
+                                color value,
+                                fx_layout* layout,
+                                bool subpixel_positioning,
+                                float start,
+                                float end) override;
+    void draw_shaped_text_clipped(px_font_t* font,
+                                  vec2 position,
+                                  color value,
+                                  fx_layout* layout,
+                                  bool subpixel_positioning,
+                                  float start,
+                                  float end) override;
 
     void translate(double x, double y) override;
     void scale(double x, double y) override;

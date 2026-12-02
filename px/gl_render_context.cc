@@ -13,25 +13,6 @@
 
 namespace {
 
-constexpr int kMaximumDirtyRects = 128;
-
-rect intersect_rect(rect a, rect b) {
-    const double left = std::max(a.x, b.x);
-    const double top = std::max(a.y, b.y);
-    const double right = std::min(a.right(), b.right());
-    const double bottom = std::min(a.bottom(), b.bottom());
-    return rect{left, top, std::max(0.0, right - left), std::max(0.0, bottom - top)};
-}
-
-rect union_rect(rect a, rect b) {
-    if (a.empty()) return b;
-    if (b.empty()) return a;
-    const double left = std::min(a.x, b.x);
-    const double top = std::min(a.y, b.y);
-    const double right = std::max(a.right(), b.right());
-    const double bottom = std::max(a.bottom(), b.bottom());
-    return rect{left, top, right - left, bottom - top};
-}
 
 recti intersect_recti(recti a, recti b) {
     recti result{std::max(a.left, b.left), std::max(a.top, b.top), std::min(a.right, b.right),
@@ -238,6 +219,7 @@ struct glyph_program {
     GLint tex_uniform = -1;
     GLint texture_size_uniform = -1;
     GLint colored_uniform = -1;
+    GLint effect_uniform = -1;
 };
 
 class gl_text_render_state {
@@ -281,7 +263,10 @@ public:
               vec2 viewport,
               recti clip,
               bool subpixel_positioning,
-              uint32_t platform_value) {
+              uint32_t platform_value,
+              px_text_render_type type,
+              float start,
+              float end) {
         ensure_initialized();
         if (!program_.id || !font || !font->font || layout.glyphs.empty() || clip.empty()) {
             return;
@@ -319,6 +304,8 @@ public:
         std::vector<texture_batch_group> immediate_groups;
         std::vector<texture_batch_group>& groups =
             batch_depth_ != 0 ? batch_groups_ : immediate_groups;
+        const float effect_start = static_cast<float>(translation.x + start * scale.x);
+        const float effect_end = static_cast<float>(translation.x + end * scale.x);
         const double device_origin_x = translation.x + origin.x * scale.x;
         const double device_origin_y = translation.y + origin.y * scale.y;
         const float lightness =
@@ -375,12 +362,15 @@ public:
                 .height = placement->height,
                 .u = placement->u,
                 .v = placement->v,
-                .effect_start = 0.0f,
-                .effect_end = 0.0f,
+                .effect_start = effect_start,
+                .effect_end = effect_end,
             };
-            add_to_groups(
-                &groups, {.atlas = &atlas, .page = placement->page, .colored = placement->colored},
-                instance);
+            add_to_groups(&groups,
+                          {.atlas = &atlas,
+                           .page = placement->page,
+                           .colored = placement->colored,
+                           .type = type},
+                          instance);
         }
 
         if (batch_depth_ == 0) {
@@ -411,6 +401,8 @@ private:
         const atlas_set* atlas = nullptr;
         int page = -1;
         bool colored = false;
+
+        px_text_render_type type;
 
         bool operator==(const batch_key&) const = default;
     };
@@ -521,6 +513,7 @@ private:
         glUniform1i(program_.instance_offset_uniform, static_cast<GLint>(first));
         glUniform1f(program_.texture_size_uniform, static_cast<float>(atlas->size));
         glUniform1i(program_.colored_uniform, key.colored ? 1 : 0);
+        glUniform1i(program_.effect_uniform, static_cast<GLint>(key.type));
         if (key.colored) {
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         } else {
@@ -585,6 +578,7 @@ private:
         program_.instance_offset_uniform = glGetUniformLocation(program_.id, "instance_offset");
         program_.tex_uniform = glGetUniformLocation(program_.id, "atlas");
         program_.texture_size_uniform = glGetUniformLocation(program_.id, "texture_size");
+        program_.effect_uniform = glGetUniformLocation(program_.id, "effect");
         program_.colored_uniform = glGetUniformLocation(program_.id, "colored");
         glGenVertexArrays(1, &vao_);
         glGenBuffers(2, instance_buffers_);
@@ -713,30 +707,9 @@ private:
     std::vector<rect_instance> instances_;
 };
 
-rect gl_render_context::normalize_dirty_rects(std::vector<rect>* dirty, rect window_bounds) {
-    std::vector<rect> normalized;
-    normalized.reserve(dirty->size());
-    rect bounds;
-    for (rect area : *dirty) {
-        area = intersect_rect(area, window_bounds);
-        if (area.empty()) continue;
-        normalized.push_back(area);
-        bounds = union_rect(bounds, area);
-    }
-    if (normalized.empty()) {
-        normalized.push_back(window_bounds);
-        bounds = window_bounds;
-    }
-    if (normalized.size() > kMaximumDirtyRects) {
-        normalized.clear();
-        normalized.push_back(bounds);
-    }
-    dirty->swap(normalized);
-    return bounds;
-}
-
 gl_render_context::gl_render_context(vec2 device_size,
                                      double dpi_scale,
+                                     rect paint_bounds,
                                      const rect* dirty,
                                      int dirty_count,
                                      bool has_stencil,
@@ -746,18 +719,7 @@ gl_render_context::gl_render_context(vec2 device_size,
       platform_value_(platform_value),
       has_stencil_(has_stencil),
       scale_{dpi_scale_, dpi_scale_} {
-    const rect full_bounds{0.0, 0.0, device_size.x / dpi_scale_, device_size.y / dpi_scale_};
-    if (!dirty || dirty_count <= 0) {
-        dirty = &full_bounds;
-        dirty_count = 1;
-    }
-    for (int i = 0; i < dirty_count; ++i) paint_bounds_ = union_rect(paint_bounds_, dirty[i]);
-    if (paint_bounds_.empty()) {
-        paint_bounds_ = full_bounds;
-        dirty = &full_bounds;
-        dirty_count = 1;
-    }
-    clip_ = device_rect(paint_bounds_);
+    clip_ = device_rect(paint_bounds);
 
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
@@ -869,6 +831,40 @@ void gl_render_context::draw_rect(rect area, fill_mode fill) {
 
 void gl_render_context::draw_shaped_text(
     px_font_t* font, vec2 position, color value, fx_layout* layout, bool subpixel_positioning) {
+    draw_text_impl(font, position, value, layout, subpixel_positioning,
+                   px_text_render_type::normal, 0, 0);
+}
+
+void gl_render_context::draw_shaped_text_faded(px_font_t* font,
+                                               vec2 position,
+                                               color value,
+                                               fx_layout* layout,
+                                               bool subpixel_positioning,
+                                               float start,
+                                               float end) {
+    draw_text_impl(font, position, value, layout, subpixel_positioning, px_text_render_type::faded,
+                   start, end);
+}
+
+void gl_render_context::draw_shaped_text_clipped(px_font_t* font,
+                                                 vec2 position,
+                                                 color value,
+                                                 fx_layout* layout,
+                                                 bool subpixel_positioning,
+                                                 float start,
+                                                 float end) {
+    draw_text_impl(font, position, value, layout, subpixel_positioning,
+                   px_text_render_type::clipped, start, end);
+}
+
+void gl_render_context::draw_text_impl(px_font_t* font,
+                                       vec2 position,
+                                       color value,
+                                       fx_layout* layout,
+                                       bool subpixel_positioning,
+                                       px_text_render_type type,
+                                       float start,
+                                       float end) {
     const fcolor normalized = value;
     if (!layout || normalized.a <= 0.0f) {
         return;
@@ -877,7 +873,8 @@ void gl_render_context::draw_shaped_text(
         rect_batch_->flush();
     }
     text_render_state().draw(font, *layout, position, normalized, translation_, scale_,
-                             device_size_, clip_, subpixel_positioning, platform_value_);
+                             device_size_, clip_, subpixel_positioning, platform_value_, type,
+                             start, end);
 }
 
 void gl_render_context::translate(double x, double y) {

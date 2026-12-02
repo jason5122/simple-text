@@ -1,30 +1,12 @@
-// Public interface for the "px" platform layer.
-//
-// This is a clean-room reimplementation of the platform abstraction used by Sublime Text, whose
-// design was recovered from its shipping binaries (macOS arm64 slice retains full local symbols;
-// the Windows build retains MSVC RTTI). The shape being mirrored:
-//
-//   * App -> OS is a flat C API over opaque handles (px_window_t*, px_font_t*). There is no
-//     `Window` base class to subclass. ST ships ~151 such functions.
-//
-//   * OS -> app is exactly one interface, `px_window_event_handler`, with 13 virtuals + dtor.
-//     Its methods are per-*category* (paint, drag-drop, close, cursor, IME) and never
-//     per-message: there is no `on_key_down`.
-//
-//   * All input arrives through a single slot, `handle_event`, carrying one memset POD tagged
-//     union. ST's is 0x158 bytes with `int type` at +0 and `px_window_t*` at +8. The type tags are
-//     shared across platforms: WM_SIZE and -[PXWindowDelegate windowDidResize:] both produce 8.
-//
-//   * Timers, post-event work and close/quit completions take one-shot callbacks.
-//
-// The px_event_type values below are the ones confirmed in the binary, so traces from the two
-// implementations line up. Gaps are tags ST uses that were not identified.
+// Platform services use opaque window and font handles. Native events and paints
+// arrive through the handler installed when a window is created.
 
 #pragma once
 
 #include "base/color.h"
 #include "base/function.h"
 #include "base/geometry.h"
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -117,14 +99,13 @@ enum : px_key {
     PX_KEY_KEYPAD_ENTER = PX_KEY_NAMED | 0x10F,
 };
 
-// Modifier bitmask. ST tests these as a group (`mods & 0x3e0`), implying its own flags occupy the
-// low bits and the modifier group sits above them; the exact bit assignment is ours.
+// Cocoa maps shift, control, option, and command to bits 5 through 8.
 enum : uint32_t {
-    PX_MOD_SHIFT = 1u << 0,
-    PX_MOD_CONTROL = 1u << 1,
-    PX_MOD_ALT = 1u << 2,    // Option on macOS
-    PX_MOD_SUPER = 1u << 3,  // Command on macOS
-    PX_MOD_CAPS_LOCK = 1u << 4,
+    PX_MOD_SHIFT = 1u << 5,
+    PX_MOD_CONTROL = 1u << 6,
+    PX_MOD_ALT = 1u << 7,         // Option on macOS
+    PX_MOD_SUPER = 1u << 8,       // Command on macOS
+    PX_MOD_CAPS_LOCK = 1u << 10,  // px extension
 };
 
 enum px_mouse_button : int {
@@ -139,11 +120,24 @@ enum px_mouse_button : int {
 enum px_cursor_t : int {
     PX_CURSOR_ARROW = 0,
     PX_CURSOR_IBEAM = 1,
-    PX_CURSOR_CROSSHAIR = 2,
+    PX_CURSOR_INVERSE_IBEAM = 2,
     PX_CURSOR_POINTING_HAND = 3,
-    PX_CURSOR_RESIZE_LEFT_RIGHT = 4,
-    PX_CURSOR_RESIZE_UP_DOWN = 5,
+    PX_CURSOR_OPEN_HAND = 4,
+    PX_CURSOR_RESIZE_LEFT = 8,
+    PX_CURSOR_RESIZE_RIGHT = 16,
+    PX_CURSOR_RESIZE_LEFT_RIGHT = 0x18,
+    PX_CURSOR_RESIZE_UP = 32,
+    PX_CURSOR_RESIZE_DOWN = 64,
+    PX_CURSOR_RESIZE_UP_DOWN = 0x60,
+    PX_CURSOR_CROSSHAIR = 0x100,  // Local extension. Build 4212 uses 2 for its inverse I-beam.
 };
+
+struct px_tracking_rect_t {
+    rect area;
+    px_cursor_t cursor;
+};
+
+enum class px_scroll_phase { none, began, stationary, changed, ended, cancelled };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 // EVENTS
@@ -170,13 +164,7 @@ enum px_event_type : int {
     PX_EVENT_SETTINGS_CHANGED = 21,  // WM_SETTINGCHANGE
 };
 
-// A single POD carrying every input event. ST's is 0x158 bytes, zeroed with memset before each
-// use, and passed by pointer straight through window_impl and the whole control tree --
-// control::handle_event takes `px_event_t const*`, so it is never rewrapped into an app-level
-// type.
-//
-// Fields are grouped by the tag that makes them meaningful rather than unioned, so a debugger
-// print is readable; the whole struct is memset before every send either way.
+// Value-initialize before dispatch. The tag identifies which fields apply.
 struct px_event_t {
     px_event_type type = PX_EVENT_KEY;
     px_window_t* window = nullptr;
@@ -207,6 +195,11 @@ struct px_event_t {
     // PX_EVENT_SCROLL. Positive dy scrolls the content up (finger moves up).
     vec2 scroll_delta;
     bool precise_scroll = false;
+    // Positive x/y requests scrolling right/down. Wheels report steps and precise
+    // devices report logical points. scroll_delta above retains the editor's convention.
+    vec2 wheel_delta;
+    vec2 precise_delta;
+    px_scroll_phase scroll_phase = px_scroll_phase::none;
 
     // PX_EVENT_RESIZE / PX_EVENT_DPI_CHANGED.
     vec2 size;
@@ -216,26 +209,24 @@ struct px_event_t {
     // duration of the handle_event call.
     const char* const* paths = nullptr;
     int path_count = 0;
+    bool multiple_files = false;
 };
 
-// Fills px_event_t::text, truncating on a UTF-8 codepoint boundary.
-//
-// The field is a fixed array inside a memset POD, so unlike a scratch buffer it cannot be replaced
-// by a std::string return: the struct is the thing that crosses the platform boundary. What it can
-// do is truncate honestly. A plain bounded copy will cut a multi-byte sequence in half and leave
-// invalid UTF-8 behind, which is not hypothetical on the IME path -- a committed CJK string is all
-// three-byte sequences, and 64 bytes is only 21 of them.
-//
-// Returns false if the text did not fit.
+// Copies UTF-8 through the last complete codepoint that fits. Returns false on truncation.
 bool px_set_event_text(px_event_t* event, const char* utf8, size_t length);
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 // RENDER CONTEXT
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
-// Handed to px_window_event_handler::paint. This is the backend-neutral 2D drawing interface; ST
-// has both gl_render_context and skia_render_context implementations, and this reimplementation
-// adds metal_render_context on macOS. Text and solid rectangles are implemented here; gradients,
-// paths, textures and custom drawing remain outside this slice.
+// Writable premultiplied BGRA device pixels, valid for the duration of paint.
+struct px_pixel_buffer {
+    uint32_t* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+    int row_pixels = 0;
+    size_t row_bytes() const { return static_cast<size_t>(row_pixels) * sizeof(uint32_t); }
+};
+
 class px_render_context {
 public:
     virtual ~px_render_context() = default;
@@ -288,10 +279,24 @@ public:
     virtual void push_state(bool preserve_batch) = 0;
     virtual void pop_state() = 0;
 
+    virtual bool get_buffer(px_pixel_buffer* buffer) {
+        buffer->pixels = nullptr;
+        return false;
+    }
     virtual vec2 get_translation() = 0;
     virtual vec2 get_scale() = 0;
     virtual recti get_clip_rect() = 0;
     virtual double dpi_scale_factor() = 0;
+
+    using draw_callback = void (*)(px_render_context*, const void*, size_t, const void*, size_t);
+    virtual void draw_custom(rect,
+                             const void* data,
+                             size_t size,
+                             const void* extra,
+                             size_t extra_size,
+                             draw_callback draw) {
+        draw(this, data, size, extra, extra_size);
+    }
 
     virtual bool supports_batching() const { return false; }
     virtual void begin_text_batch() {}
@@ -303,10 +308,9 @@ public:
 };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
-// THE ONE INBOUND INTERFACE
+// WINDOW EVENT HANDLER
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
-// Mirrors ST's px_window_event_handler exactly: 13 virtuals plus the destructor, in vtable order.
-// Every method is per-category. All input funnels through handle_event.
+// Window callbacks, ordered as in build 4212. Drag-and-drop exposes file paths.
 class px_window_event_handler {
 public:
     virtual ~px_window_event_handler() = default;
@@ -314,8 +318,7 @@ public:
     // Returns true if the event was consumed.
     virtual bool handle_event(px_event_t* event) = 0;
 
-    // The GL context is current and the framebuffer is bound. `dirty` lists the regions Core
-    // Animation asked for, in window-space points.
+    // The target is ready to draw. Bounds and dirty rectangles are in window-space points.
     virtual void paint(px_render_context* rc, rect bounds, const rect* dirty, int dirty_count) = 0;
 
     // Called immediately before a paint. Where ST reconciles layout so paint() can stay pure.
@@ -327,10 +330,10 @@ public:
     // Fast path for quit: may the window close without asking the user anything?
     virtual bool can_close_without_prompt() { return true; }
 
-    // Slow path. Prompt if needed, then report the decision once.
+    // Complete the close request, prompting if needed.
     virtual void try_close(base::function<void(bool) &&>&& done) { std::move(done)(true); }
 
-    // Returns the cursor for a window-space point. Called from -[PXView resetCursorRects].
+    // Returns the cursor for a window-space point.
     virtual px_cursor_t calculate_cursor(vec2 pos) { return PX_CURSOR_ARROW; }
 
     virtual bool drag_drop_enter(vec2 pos, const char* const* paths, int count) { return false; }
@@ -343,6 +346,8 @@ public:
 
     // The IME target, or null if this window takes no text input.
     virtual px_input_client* get_input_client() { return nullptr; }
+
+    virtual bool accepts_click_through(vec2 pos) { return true; }
 };
 
 // A no-op implementation, so a px_window_t never holds a null handler. ST ships the same thing as
@@ -417,7 +422,7 @@ enum : uint32_t {
     PX_WINDOW_CLOSABLE = 1u << 2,
     PX_WINDOW_MINIATURIZABLE = 1u << 3,
 
-    // Use AppKit's ordinary layer-backed NSView rather than CAOpenGLLayer. Sublime's 0x119 drag
+    // Use the software drawing path in PXView. Sublime's 0x119 drag
     // helper omits its 0x20000 OpenGL-enable flag, so its cached texture window takes this path
     // even though the editor's main windows use GL.
     PX_WINDOW_SOFTWARE = 1u << 16,
@@ -497,9 +502,9 @@ uint64_t px_current_frame_id(px_window_t* window);
 void px_mark_rect_dirty(px_window_t* window, rect r);
 void px_mark_dirty(px_window_t* window);
 
-// px_set_cursor shows `cursor` and holds it wherever the pointer goes; px_reset_cursor returns to
-// the handler's calculate_cursor. ST brackets every drag with the pair (begin_drag sets the drag
-// handler's cursor, end_drag resets), which is why its scrollbar thumb keeps the arrow over text.
+// Copies window-space cursor regions. An empty list restores handler-only hit testing.
+void px_set_tracking_rects(px_window_t* window, const px_tracking_rect_t* regions, int count);
+// Pin the cursor during a drag. Reset resumes region and handler hit testing.
 void px_set_cursor(px_window_t* window, px_cursor_t cursor);
 void px_reset_cursor(px_window_t* window);
 
@@ -512,6 +517,21 @@ bool px_os_in_dark_mode();
 double px_caret_blink_time();  // seconds; 0 means "do not blink"
 void px_show_error(px_window_t* parent, const char* message);
 void px_open_url(const char* url);
+
+struct px_watch_t;
+using px_watch_callback = void (*)(const char* directory, bool must_scan_subdirs, void* context);
+inline constexpr unsigned PX_WATCH_SYMLINK = 0x2;
+inline constexpr unsigned PX_WATCH_FLAGS_UNKNOWN = ~0u;
+
+// Register, receive events, and cancel on the same run-loop thread. Returns null if setup fails.
+// Notifications use the registered directory spelling. The string is valid during the callback.
+px_watch_t* px_watch_dir(const char* path, px_watch_callback notify, void* context);
+// Call with a discovered directory's path (relative to the working directory or absolute).
+// Advise each directory before listing it. Linux subscribes per directory.
+// Advising a directory symlink delivers target events under the logical path.
+void px_watch_advise_subdir(px_watch_t* watch, const char* path, unsigned flags = PX_WATCH_FLAGS_UNKNOWN);
+// Safe inside notify. The handle is consumed and subsequent notifications are suppressed.
+void px_cancel_watch(px_watch_t* watch);
 
 // Monotonic seconds. The epoch is platform-defined.
 double px_now();

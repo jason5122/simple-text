@@ -6,12 +6,15 @@ uniform float texture_size;
 
 out vec2 glyph_uv;
 flat out vec4 glyph_color;
+flat out vec2 effect_bounds;
 
 void main() {
     int instance_index = gl_InstanceID + instance_offset;
     glyph_color = texelFetch(instances, instance_index * 3 + 0);
     vec4 dst = texelFetch(instances, instance_index * 3 + 1);
     vec4 texture_source = texelFetch(instances, instance_index * 3 + 2);
+
+    effect_bounds = texture_source.zw;
 
     vec2 corner;
     corner.x = (gl_VertexID == 1 || gl_VertexID == 3) ? 1.0 : 0.0;

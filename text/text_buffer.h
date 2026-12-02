@@ -2,6 +2,7 @@
 
 #include "base/function.h"
 #include "text/rope.h"
+#include "text/text_storage.h"
 
 #include <cstddef>
 #include <deque>
@@ -10,8 +11,6 @@
 #include <vector>
 
 namespace text {
-
-class TextLayout;
 
 // Coordinates in the document immediately before this edit. pt and col count code points.
 struct historic_position {
@@ -38,9 +37,9 @@ class TextBuffer {
 public:
     using TextChangedCallback = base::function<void(const std::vector<text_change>&)>;
 
-    explicit TextBuffer(std::string_view text) : rope_{text} {}
+    explicit TextBuffer(std::string_view text) : storage_{text} {}
 
-    const Rope& text() const { return rope_; }
+    const Rope& text() const { return storage_.text(); }
 
     // Edit offsets are UTF-8 byte offsets into the rope.
     void insert(size_t offset, std::string_view text);
@@ -68,9 +67,9 @@ private:
     void addChange(const TextSummary& from, const TextSummary& to, std::string replacement);
     void notifyTextChanges();
 
-    Rope rope_;
-    // Layouts follow each storage edit, including intermediate edits inside an action.
-    std::vector<TextLayout*> layouts_;
+    // The text, and what each view's layout knows about it: a view registers its layout here.
+    // A layout asked in the middle of an action answers for the text as it stands then.
+    TextStorage storage_;
     std::vector<text_change> pending_changes_;
     size_t action_depth_ = 0;
     // Appending to a deque keeps the executing callable at a stable address.

@@ -1,7 +1,6 @@
 #include "text/text_buffer.h"
 
 #include "base/functional/scope_exit.h"
-#include "text/text_layout.h"
 
 #include <algorithm>
 #include <utility>
@@ -22,16 +21,17 @@ historic_position position_at(const Rope& rope, const TextSummary& prefix) {
 
 void TextBuffer::insert(size_t offset, std::string_view text) { replace(offset, offset, text); }
 void TextBuffer::erase(size_t from, size_t to) { replace(from, to, {}); }
-void TextBuffer::clear() { erase(0, rope_.size()); }
+void TextBuffer::clear() { erase(0, text().size()); }
 
 void TextBuffer::replace(size_t from, size_t to, std::string_view text) {
+    const Rope& rope = storage_.text();
     if (from > to) return;
-    from = std::min(from, rope_.size());
-    to = std::min(to, rope_.size());
+    from = std::min(from, rope.size());
+    to = std::min(to, rope.size());
     if (from == to && text.empty()) return;
 
-    const auto first = rope_.prefix_summary(from);
-    const auto last = from == to ? first : rope_.prefix_summary(to);
+    const auto first = rope.prefix_summary(from);
+    const auto last = from == to ? first : rope.prefix_summary(to);
     // The caller's text can refer to a chunk about to be erased.
     std::string owned_text(text);
     text = owned_text;
@@ -39,19 +39,16 @@ void TextBuffer::replace(size_t from, size_t to, std::string_view text) {
         addChange(first, last, std::move(owned_text));
         text = pending_changes_.back().str;
     }
-    rope_.erase(from, to);
-    rope_.insert(from, text);
-    const size_t old_lines = last.lines - first.lines + 1;
-    const size_t new_lines = 1 + static_cast<size_t>(std::ranges::count(text, '\n'));
-    for (auto* layout : layouts_) layout->lines_replaced(rope_, first.lines, old_lines, new_lines);
+    storage_.erase(from, to);
+    storage_.insert(from, text);
     notifyTextChanges();
 }
 
 void TextBuffer::addChange(const TextSummary& from,
                            const TextSummary& to,
                            std::string replacement) {
-    auto a = position_at(rope_, from);
-    auto b = from.bytes == to.bytes ? a : position_at(rope_, to);
+    auto a = position_at(text(), from);
+    auto b = from.bytes == to.bytes ? a : position_at(text(), to);
     pending_changes_.push_back({a, b, static_cast<long long>(to.utf16_units - from.utf16_units),
                                 static_cast<long long>(to.bytes - from.bytes),
                                 std::move(replacement)});

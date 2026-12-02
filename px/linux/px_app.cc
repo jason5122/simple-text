@@ -119,9 +119,7 @@ double px_caret_blink_time() {
     if (!blink || blink_ms <= 0) {
         return 0.0;  // "do not blink"
     }
-    // gtk-cursor-blink-time is a full on+off cycle, matching the "seconds per phase" contract
-    // px_caret_blink_time documents the same way ST's macOS backend averages
-    // NSTextInsertionPoint's two phase durations.
+    // GTK reports the full on/off cycle in milliseconds.
     return blink_ms / 2000.0;
 }
 

@@ -3,12 +3,8 @@
 #include "px/px.h"
 #include <cstdint>
 
-// A windowless render target. It drives the same paint path a window backend drives -- the same
-// render context, the same dirty-rectangle handling, the same glyph atlases -- into a texture we
-// own rather than a drawable the window server composites. What comes back is the renderer's
-// output, not a screenshot of it, so a capture needs no run loop, no focus and no display.
-//
-// Implemented on Metal. The other backends return null until they grow one.
+// A windowless Metal or OpenGL render target. Paints use the window renderer and
+// can be read back without running a window server event loop.
 struct px_offscreen_t;
 
 // `width` and `height` are logical, as in px_create_window; the surface holds width * dpi_scale by

@@ -1,6 +1,6 @@
+#include "px/skia_render_context.h"
 #include "build/build_config.h"
 #include "px/px_font_internal.h"
-#include "px/skia_render_context.h"
 #include "third_party/skia/src/include/core/SkCanvas.h"
 #include "third_party/skia/src/include/core/SkColor.h"
 #include "third_party/skia/src/include/core/SkImageInfo.h"
@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 #if defined(__ARM_NEON)
@@ -154,7 +155,7 @@ class skia_render_context::impl {
 public:
     explicit impl(const px_pixel_buffer& buffer) {
         if (!buffer.pixels || buffer.width <= 0 || buffer.height <= 0 ||
-            buffer.row_bytes < static_cast<size_t>(buffer.width) * 4u) {
+            buffer.row_pixels < buffer.width) {
             return;
         }
         // px_pixel_buffer is BGRA on every platform. On macOS Skia's native N32 format is RGBA,
@@ -164,7 +165,7 @@ public:
         surface_ =
             SkSurfaces::WrapPixels(SkImageInfo::Make(buffer.width, buffer.height,
                                                      kBGRA_8888_SkColorType, kPremul_SkAlphaType),
-                                   buffer.pixels, buffer.row_bytes);
+                                   buffer.pixels, buffer.row_bytes());
     }
 
     SkCanvas* canvas() const { return surface_ ? surface_->getCanvas() : nullptr; }
@@ -201,6 +202,13 @@ skia_render_context::skia_render_context(px_pixel_buffer buffer,
 skia_render_context::~skia_render_context() = default;
 
 bool skia_render_context::valid() const { return impl_ && impl_->canvas() && !clip_.empty(); }
+
+bool skia_render_context::get_buffer(px_pixel_buffer* buffer) {
+    if (!impl_->canvas()) return px_render_context::get_buffer(buffer);
+    impl_->pixels_will_change();
+    *buffer = buffer_;
+    return true;
+}
 
 rect skia_render_context::transformed_rect(rect area) const {
     const double x0 = translation_.x + area.x * scale_.x;
@@ -261,7 +269,7 @@ void skia_render_context::draw_shaped_text(
     const bool alternate = fx_glyph_cache::alternate_glyphs && lightness > 0.75f;
     const uint8_t tint[] = {value.blue(), value.green(), value.red(), value.alpha()};
 
-    auto* destination = static_cast<uint8_t*>(buffer_.pixels);
+    auto* destination = reinterpret_cast<uint8_t*>(buffer_.pixels);
     for (const fx_glyph& glyph : layout->glyphs) {
         const double x = device_origin_x + static_cast<double>(glyph.x_offset) * scale_.x;
         const double y = device_origin_y + static_cast<double>(glyph.y_offset) * scale_.y;
@@ -291,7 +299,7 @@ void skia_render_context::draw_shaped_text(
 
         for (int destination_y = top; destination_y < bottom; ++destination_y) {
             const int source_y = destination_y - glyph_top;
-            uint8_t* dst = destination + static_cast<size_t>(destination_y) * buffer_.row_bytes +
+            uint8_t* dst = destination + static_cast<size_t>(destination_y) * buffer_.row_bytes() +
                            static_cast<size_t>(left) * 4u;
             const auto* pixels = reinterpret_cast<const uint8_t*>(glyph_phase.pixels);
             const uint8_t* src = pixels + (static_cast<size_t>(source_y) * glyph_phase.width +
@@ -300,6 +308,75 @@ void skia_render_context::draw_shaped_text(
             composite_glyph_scanline(dst, src, right - left, tint, data.colored);
         }
     }
+}
+
+void skia_render_context::draw_shaped_text_clipped(px_font_t* font,
+                                                   vec2 position,
+                                                   color value,
+                                                   fx_layout* layout,
+                                                   bool subpixel,
+                                                   float start,
+                                                   float end) {
+    if (!valid() || std::isnan(start) || std::isnan(end)) return;
+    const recti saved = clip_;
+    const double left = std::floor(translation_.x + start * scale_.x);
+    const double right = std::ceil(translation_.x + end * scale_.x);
+    if (!(left < saved.right && right > saved.left)) return;
+    clip_.left = static_cast<int>(std::max<double>(saved.left, left));
+    clip_.right = static_cast<int>(std::min<double>(saved.right, right));
+    draw_shaped_text(font, position, value, layout, subpixel);
+    clip_ = saved;
+}
+
+void skia_render_context::draw_shaped_text_faded(px_font_t* font,
+                                                 vec2 position,
+                                                 color value,
+                                                 fx_layout* layout,
+                                                 bool subpixel,
+                                                 float start,
+                                                 float end) {
+    if (!layout || !font || !valid()) return;
+    // 4212's software rasterizer composites the saved background over the text
+    // in a strip of at most 64 device pixels. Its fade starts relative to the pen.
+    const recti saved = clip_;
+    const double first = std::trunc(translation_.x + (position.x + start) * scale_.x);
+    const double span = std::round(static_cast<double>(end) - start) * scale_.y;
+    if (std::isnan(first) || std::isnan(span)) return;
+    const int width = static_cast<int>(std::clamp(span, 0.0, 64.0));
+    if (first + width <= saved.left) return;
+    if (first >= saved.right) {
+        draw_shaped_text(font, position, value, layout, subpixel);
+        return;
+    }
+    clip_.right = static_cast<int>(std::min<double>(saved.right, first + width));
+    const int left = static_cast<int>(std::max<double>(saved.left, first));
+    const int count = clip_.right - left;
+    if (count == 0) {
+        draw_shaped_text(font, position, value, layout, subpixel);
+        clip_ = saved;
+        return;
+    }
+
+    auto* pixels = reinterpret_cast<uint8_t*>(buffer_.pixels);
+    const size_t row_bytes = static_cast<size_t>(count) * 4;
+    std::vector<uint8_t> background(row_bytes * clip_.height());
+    for (int y = clip_.top; y < clip_.bottom; ++y) {
+        std::memcpy(background.data() + (y - clip_.top) * row_bytes,
+                    pixels + y * buffer_.row_bytes() + left * 4, row_bytes);
+    }
+    draw_shaped_text(font, position, value, layout, subpixel);
+    for (int x = 0; x < count; ++x) {
+        const float t = static_cast<float>(left + x - first) / width;
+        const unsigned alpha = static_cast<unsigned>(96 + 159 * t * t * (3 - 2 * t));
+        for (int y = clip_.top; y < clip_.bottom; ++y) {
+            const uint8_t* before = background.data() + (y - clip_.top) * row_bytes + x * 4;
+            uint8_t* after = pixels + y * buffer_.row_bytes() + (left + x) * 4;
+            for (int c = 0; c < 4; ++c) {
+                after[c] = (before[c] * alpha + after[c] * (255 - alpha) + 127) / 255;
+            }
+        }
+    }
+    clip_ = saved;
 }
 
 void skia_render_context::translate(double x, double y) {

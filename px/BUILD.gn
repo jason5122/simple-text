@@ -37,6 +37,7 @@ source_set("px") {
       "mac/px_offscreen_mac.h",
       "mac/px_offscreen_mac.mm",
       "mac/px_offscreen_metal.mm",
+      "mac/px_watch.cc",
       "mac/px_window.mm",
       "metal_render_context.h",
       "metal_render_context.mm",
@@ -45,7 +46,9 @@ source_set("px") {
 
     frameworks = [
       "AppKit.framework",
+      "CoreFoundation.framework",
       "CoreGraphics.framework",
+      "CoreServices.framework",
       "CoreVideo.framework",
       "Foundation.framework",
       "Metal.framework",
@@ -60,6 +63,7 @@ source_set("px") {
       "win/px_keycode.cc",
       "win/px_offscreen_gl.cc",
       "win/px_win_private.h",
+      "win/px_watch.cc",
       "win/px_window.cc",
     ]
 
@@ -79,6 +83,7 @@ source_set("px") {
       "linux/px_keycode.cc",
       "linux/px_linux_private.h",
       "linux/px_offscreen_egl.cc",
+      "linux/px_watch.cc",
       "linux/px_window.cc",
     ]
 
@@ -96,8 +101,18 @@ source_set("px") {
 source_set("px_unittests") {
   testonly = true
   sources = [ "px_unittest.cc" ]
+  if (is_mac) {
+    sources += [
+      "mac/px_input_unittest.mm",
+      "mac/px_rendering_unittest.cc",
+      "mac/px_watch_unittest.cc",
+    ]
+  } else if (is_linux) {
+    sources += [ "linux/px_watch_unittest.cc" ]
+  }
   deps = [
     ":px",
+    "//fx",
     "//testing:gtest",
   ]
 }

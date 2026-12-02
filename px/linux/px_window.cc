@@ -82,6 +82,7 @@ PathList& drop_paths() {
 
 GdkCursorType gdk_cursor_type_for(px_cursor_t cursor) {
     switch (cursor) {
+    case PX_CURSOR_INVERSE_IBEAM:
     case PX_CURSOR_IBEAM:
         return GDK_XTERM;
     case PX_CURSOR_CROSSHAIR:
@@ -92,9 +93,18 @@ GdkCursorType gdk_cursor_type_for(px_cursor_t cursor) {
         return GDK_SB_H_DOUBLE_ARROW;
     case PX_CURSOR_RESIZE_UP_DOWN:
         return GDK_SB_V_DOUBLE_ARROW;
+    case PX_CURSOR_RESIZE_LEFT:
+        return GDK_SB_LEFT_ARROW;
+    case PX_CURSOR_RESIZE_RIGHT:
+        return GDK_SB_RIGHT_ARROW;
+    case PX_CURSOR_RESIZE_UP:
+        return GDK_SB_UP_ARROW;
+    case PX_CURSOR_RESIZE_DOWN:
+        return GDK_SB_DOWN_ARROW;
     case PX_CURSOR_ARROW:
-    default:
         return GDK_LEFT_PTR;
+    default:
+        return GDK_HAND1;
     }
 }
 
@@ -198,12 +208,11 @@ gboolean on_draw(GtkWidget* widget, cairo_t* cr, gpointer data) {
             dirty.clear();
             dirty.push_back(bounds);
         }
-        gl_render_context::normalize_dirty_rects(&dirty, bounds);
+        const rect paint_bounds = px_normalize_dirty_rects(dirty, bounds);
         gl_render_context rc(vec2{static_cast<double>(device_w), static_cast<double>(device_h)},
-                             scale, dirty.data(), static_cast<int>(dirty.size()), true,
-                             subpixel_order);
-        window->handler->paint(&rc, rc.paint_bounds(), dirty.data(),
-                               static_cast<int>(dirty.size()));
+                             scale, paint_bounds, dirty.data(), static_cast<int>(dirty.size()),
+                             true, subpixel_order);
+        window->handler->paint(&rc, paint_bounds, dirty.data(), static_cast<int>(dirty.size()));
         rc.finish();
 
         // Single-buffered, like the other two backends: glFlush is the whole presentation step,
@@ -224,7 +233,7 @@ gboolean on_draw(GtkWidget* widget, cairo_t* cr, gpointer data) {
             dirty.clear();
             dirty.push_back(bounds);
         }
-        const rect paint_bounds = gl_render_context::normalize_dirty_rects(&dirty, bounds);
+        const rect paint_bounds = px_normalize_dirty_rects(dirty, bounds);
         const size_t pixel_count = static_cast<size_t>(device_w) * static_cast<size_t>(device_h);
         if (device_w > 0 && device_h > 0 &&
             static_cast<size_t>(device_w) <= std::numeric_limits<size_t>::max() /
@@ -242,7 +251,7 @@ gboolean on_draw(GtkWidget* widget, cairo_t* cr, gpointer data) {
             const size_t row_bytes = static_cast<size_t>(device_w) * sizeof(uint32_t);
             {
                 skia_render_context rc(
-                    px_pixel_buffer{window->software_pixels.data(), device_w, device_h, row_bytes},
+                    px_pixel_buffer{window->software_pixels.data(), device_w, device_h, device_w},
                     pixel_clip, scale, subpixel_order);
                 if (rc.valid()) {
                     window->handler->paint(&rc, paint_bounds, dirty.data(),
@@ -336,7 +345,7 @@ void update_cursor(px_window_t* window, vec2 pos) {
     if (!window || !window->handler || window->cursor_locked) {
         return;
     }
-    apply_cursor(window, window->handler->calculate_cursor(pos));
+    apply_cursor(window, window->cursor_regions.cursor_at(pos, *window->handler));
 }
 
 // The same from the pointer's current position, for events that carry none.
@@ -572,32 +581,29 @@ gboolean on_scroll_event(GtkWidget*, GdkEventScroll* event, gpointer data) {
 
     if (event->direction == GDK_SCROLL_SMOOTH) {
         e.precise_scroll = true;
-        // GdkEventScroll::delta_x/delta_y are plain struct fields (no accessor needed, which is
-        // why neither appears in the resolved symbol list); gdk_event_is_scroll_stop_event is the
-        // one confirmed call, used to detect a trackpad fling's terminal zero-delta event rather
-        // than to read the deltas themselves. GDK's sign convention is "positive moves content
-        // right/down", the opposite of px.h's "positive dy scrolls content up", so both axes are
-        // negated.
-        e.scroll_delta = vec2{-event->delta_x * 16.0, -event->delta_y * 16.0};
+        e.precise_delta = {event->delta_x * 16.0, event->delta_y * 16.0};
+        e.scroll_delta = {-e.precise_delta.x, -e.precise_delta.y};
+        if (event->is_stop) e.scroll_phase = px_scroll_phase::ended;
     } else {
         e.precise_scroll = false;
         constexpr double kStep = 16.0 * 3.0;
         switch (event->direction) {
         case GDK_SCROLL_UP:
-            e.scroll_delta = vec2{0.0, kStep};
+            e.wheel_delta = {0, -1};
             break;
         case GDK_SCROLL_DOWN:
-            e.scroll_delta = vec2{0.0, -kStep};
+            e.wheel_delta = {0, 1};
             break;
         case GDK_SCROLL_LEFT:
-            e.scroll_delta = vec2{kStep, 0.0};
+            e.wheel_delta = {-1, 0};
             break;
         case GDK_SCROLL_RIGHT:
-            e.scroll_delta = vec2{-kStep, 0.0};
+            e.wheel_delta = {1, 0};
             break;
         default:
             break;
         }
+        e.scroll_delta = {-kStep * e.wheel_delta.x, -kStep * e.wheel_delta.y};
     }
     px_linux_send_event(window, &e);
     return TRUE;
@@ -666,6 +672,7 @@ void on_drag_data_received(GtkWidget*,
             e.pos = pos;
             e.paths = drop_paths().data();
             e.path_count = drop_paths().count();
+            e.multiple_files = e.path_count > 1;
             px_linux_send_event(window, &e);
         }
     }
@@ -1012,6 +1019,12 @@ void px_mark_rect_dirty(px_window_t* window, rect r) {
     if (window && !r.empty()) {
         window->dirty.push_back(r);
     }
+}
+
+void px_set_tracking_rects(px_window_t* window, const px_tracking_rect_t* regions, int count) {
+    if (!window) return;
+    window->cursor_regions.set(regions, count);
+    update_cursor_from_pointer(window);
 }
 
 void px_set_cursor(px_window_t* window, px_cursor_t cursor) {

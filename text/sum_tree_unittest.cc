@@ -1,6 +1,5 @@
 #include "text/sum_tree.h"
 #include "text/sum_tree_svg.h"
-
 #include <format>
 #include <fuzztest/fuzztest_core.h>
 #include <gtest/gtest.h>
@@ -36,23 +35,17 @@ struct Number {
 
 // t = 2 keeps the hand-built trees small, with two or three entries per node like the diagram.
 constexpr int min_degree = 2;
-using Tree = SumTree<Number, min_degree>;
+using Tree = SumTree<Number, min_degree, void>;
 using Node = Tree::Node;
 
 std::unique_ptr<Node> leaf(std::initializer_list<int> items) {
     auto node = std::make_unique<Node>();
     for (int v : items) {
-        node->item[node->n] = Number{v};
-        node->summary[node->n] = Number{v}.summary();
-        node->n++;
+        node->items[node->count] = Number{v};
+        node->summaries[node->count] = Number{v}.summary();
+        node->count++;
     }
     return node;
-}
-
-CountSum total_of(const Node& x) {
-    CountSum s;
-    for (int i = 0; i < x.n; i++) s = s + x.summary[i];
-    return s;
 }
 
 template <typename... Children>
@@ -60,15 +53,15 @@ std::unique_ptr<Node> nonleaf(Children... children) {
     static_assert(sizeof...(children) <= 2 * min_degree - 1);
     auto node = std::make_unique<Node>();
     node->leaf = false;
-    ((node->summary[node->n] = total_of(*children), node->c[node->n] = std::move(children),
-      node->n++),
+    ((node->summaries[node->count] = children->total(),
+      node->children[node->count] = std::move(children), node->count++),
      ...);
     return node;
 }
 
 std::vector<int> items_of(const Node& x) {
     std::vector<int> out;
-    for (int i = 0; i < x.n; i++) out.push_back(x.item[i].value);
+    for (int i = 0; i < x.count; i++) out.push_back(x.items[i].value);
     return out;
 }
 
@@ -80,13 +73,14 @@ std::vector<int> values_of(const std::vector<Number>& items) {
 
 std::vector<std::pair<int, int>> summaries_of(const Node& x) {
     std::vector<std::pair<int, int>> out;
-    for (int i = 0; i < x.n; i++) out.push_back({x.summary[i].count, x.summary[i].sum});
+    for (int i = 0; i < x.count; i++) out.push_back({x.summaries[i].count, x.summaries[i].sum});
     return out;
 }
 
 // Node-by-node structural comparison: a leaf must hold the same items, a nonleaf node the same
 // entry summaries with the same children beneath. Leaf summaries are not compared;
-// check_invariants covers them. `where` names the node under comparison, e.g. "root.c[1].c[0]".
+// check_invariants covers them. `where` names the node under comparison, e.g.
+// "root.children[1].children[0]".
 testing::AssertionResult same_tree(const Node* actual,
                                    const Node* expected,
                                    const std::string& where = "root") {
@@ -108,9 +102,10 @@ testing::AssertionResult same_tree(const Node* actual,
                << where << " summarizes " << testing::PrintToString(summaries_of(*actual))
                << ", expected " << testing::PrintToString(summaries_of(*expected));
     }
-    for (int i = 0; i < actual->n; i++) {
-        testing::AssertionResult child = same_tree(actual->c[i].get(), expected->c[i].get(),
-                                                   where + ".c[" + std::to_string(i) + "]");
+    for (int i = 0; i < actual->count; i++) {
+        testing::AssertionResult child =
+            same_tree(actual->children[i].get(), expected->children[i].get(),
+                      where + ".children[" + std::to_string(i) + "]");
         if (!child) return child;
     }
     return testing::AssertionSuccess();
@@ -146,7 +141,6 @@ int count_of(std::string_view text, std::string_view needle) {
 
 }  // namespace text
 
-// std::formatter specializations must sit outside any other namespace.
 template <>
 struct std::formatter<text::CountSum> {
     constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
@@ -171,6 +165,17 @@ TEST(SumTreeTest, EmptyTreeHasTheIdentitySummaryAndNoItems) {
     EXPECT_TRUE(values_of(tree.items()).empty());
     EXPECT_TRUE(tree.begin() == tree.end());
     EXPECT_TRUE(kth(tree, 1) == tree.end());
+    EXPECT_TRUE(tree.check_invariants());
+}
+
+TEST(SumTreeTest, ArithmeticSummariesStartAtZero) {
+    struct Weight {
+        int value;
+        int summary() const { return value; }
+    };
+    SumTree<Weight, 2, void> tree;
+    for (int value : {1, 2, 3, 4}) tree.push_back({value});
+    EXPECT_EQ(tree.summary(), 10);
     EXPECT_TRUE(tree.check_invariants());
 }
 
@@ -227,8 +232,7 @@ TEST(SumTreeTest, IteratorWalksTheSequenceWithRunningSummaries) {
 
 static_assert(std::forward_iterator<Tree::iterator>);
 
-// end() is a sentinel without a path; an iterator stepped past the last item keeps its path. The
-// two must compare equal, and inserting at either must append.
+// Inserting at either spelling of the end must append.
 TEST(SumTreeTest, SteppingPastTheLastItemReachesEnd) {
     Tree tree = diagram();
     Tree::iterator last = kth(tree, 8);
@@ -314,7 +318,7 @@ TEST(SumTreeTest, InsertReturnsThePositionOfTheInsertedItem) {
 }
 
 // The appended item lands in the new leaf of a split that reaches the root, so the returned
-// position has to follow it into that leaf and gain a step for the new root.
+// position has to follow it into that leaf.
 TEST(SumTreeTest, InsertReturnsThePositionAcrossASplitUpToTheRoot) {
     Tree tree = Tree(nonleaf(leaf({1, 2, 3}), leaf({4, 5, 6}), leaf({7, 8, 9})));
     Tree::iterator it = tree.push_back(Number{10});
@@ -470,11 +474,11 @@ TEST(SumTreeTest, ReplaceUpdatesTheSummariesAndKeepsTheIteratorValid) {
 
 TEST(SumTreeTest, CheckInvariantsRejectsStaleSummaries) {
     std::unique_ptr<Node> stale_child = nonleaf(leaf({1, 2}), leaf({3, 4}));
-    stale_child->summary[0] = {2, 99};
+    stale_child->summaries[0] = {2, 99};
     EXPECT_FALSE(Tree(std::move(stale_child)).check_invariants());
 
     std::unique_ptr<Node> stale_item = leaf({1, 2});
-    stale_item->summary[1] = {1, 99};
+    stale_item->summaries[1] = {1, 99};
     EXPECT_FALSE(Tree(std::move(stale_item)).check_invariants());
 }
 
@@ -539,7 +543,7 @@ FUZZ_TEST(SumTreeFuzzTest, InterleavedInsertsAndErasesMatchVector)
 // At a larger degree, with positions spread wide enough for the tree to grow several levels.
 void InterleavedInsertsAndErasesMatchVectorAtLargerDegree(
     const std::vector<std::tuple<bool, int, int>>& ops) {
-    interleaved_edits_match_vector<SumTree<Number, 4>>(ops);
+    interleaved_edits_match_vector<SumTree<Number, 4, void>>(ops);
 }
 FUZZ_TEST(SumTreeFuzzTest, InterleavedInsertsAndErasesMatchVectorAtLargerDegree)
     .WithDomains(fuzztest::VectorOf(fuzztest::TupleOf(fuzztest::Arbitrary<bool>(),

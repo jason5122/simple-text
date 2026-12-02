@@ -14,8 +14,8 @@ source_set("text") {
     "text_buffer.h",
     "text_buffer_view.cc",
     "text_buffer_view.h",
-    "text_layout.cc",
-    "text_layout.h",
+    "text_storage.cc",
+    "text_storage.h",
     "unicode_font.h",
   ]
 
@@ -32,11 +32,13 @@ source_set("text_unittests") {
 
   sources = [
     "grapheme_shaper_unittest.cc",
+    "mock_unicode_font.h",
     "px_unicode_font_unittest.cc",
     "rope_unittest.cc",
     "sum_tree_unittest.cc",
     "text_buffer_unittest.cc",
     "text_buffer_view_unittest.cc",
+    "text_storage_unittest.cc",
   ]
 
   deps = [
@@ -54,5 +56,15 @@ executable("rope_perftest") {
   deps = [
     ":text",
     "//base",
+  ]
+}
+
+executable("text_storage_perftest") {
+  sources = [ "text_storage_perftest.cc" ]
+
+  deps = [
+    ":text",
+    "//base",
+    "//px",
   ]
 }

@@ -26,6 +26,7 @@ public:
     bool is_monospace() override;
     float ascent() override;
     float descent() override;
+    float height() override;
     float string_width(std::string_view utf8) override;
     float measure(char32_t code_point) override;
     rect extents(char32_t code_point) override;

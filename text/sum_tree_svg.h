@@ -36,15 +36,15 @@ template <typename Node>
 Box build(const Node& x) {
     Box box;
     box.leaf = x.leaf;
-    for (int i = 0; i < x.n; i++) {
+    for (int i = 0; i < x.count; i++) {
         if (x.leaf) {
-            box.cells.push_back(std::format("{}", x.item[i]));
+            box.cells.push_back(std::format("{}", x.items[i]));
         } else {
-            box.cells.push_back(std::format("{}", x.summary[i]));
+            box.cells.push_back(std::format("{}", x.summaries[i]));
         }
     }
     if (!x.leaf) {
-        for (int i = 0; i < x.n; i++) box.children.push_back(build(*x.c[i]));
+        for (int i = 0; i < x.count; i++) box.children.push_back(build(*x.children[i]));
     }
     return box;
 }
@@ -168,9 +168,10 @@ line { stroke: rgb(137, 135, 129); stroke-width: 1.5; }
 // cells holding their child's summary and leaf cells their item, an arrow from each nonleaf
 // cell to its child, and the whole tree's summary as a title. Items and summaries print through
 // their std::formatter, as they do for std::format("{}", tree).
-template <Measured Item, int t>
-    requires std::formattable<Item, char> && std::formattable<typename SumTree<Item, t>::S, char>
-std::string to_svg(const SumTree<Item, t>& tree) {
+template <Measured Item, int t, typename CacheEntry>
+    requires std::formattable<Item, char> &&
+             std::formattable<typename SumTree<Item, t, CacheEntry>::S, char>
+std::string to_svg(const SumTree<Item, t, CacheEntry>& tree) {
     svg::Box root = svg::build(*tree.root());
     svg::measure(root, svg::cell_width(root, true), svg::cell_width(root, false));
     svg::place(root, svg::margin, 0);

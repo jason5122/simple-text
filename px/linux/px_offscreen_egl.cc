@@ -205,12 +205,10 @@ bool px_offscreen_paint(px_offscreen_t* surface, px_window_event_handler* handle
     const vec2 device{static_cast<double>(surface->width), static_cast<double>(surface->height)};
     glViewport(0, 0, static_cast<GLsizei>(surface->width), static_cast<GLsizei>(surface->height));
 
-    std::vector<rect> dirty{surface->bounds};
-    gl_render_context::normalize_dirty_rects(&dirty, surface->bounds);
     {
-        gl_render_context rc(device, surface->dpi_scale, dirty.data(),
-                             static_cast<int>(dirty.size()), surface->has_stencil);
-        handler->paint(&rc, rc.paint_bounds(), dirty.data(), static_cast<int>(dirty.size()));
+        gl_render_context rc(device, surface->dpi_scale, surface->bounds, &surface->bounds, 1,
+                             surface->has_stencil);
+        handler->paint(&rc, surface->bounds, &surface->bounds, 1);
         rc.finish();
     }
     glFinish();

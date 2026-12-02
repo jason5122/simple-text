@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <string>
 #include <vector>
 
 // Called unconditionally by Sublime immediately after NSWindow initialization. AppKit still
@@ -16,50 +15,23 @@
 
 namespace {
 
-// Scratch storage for the char* array handed to drag-drop and drop-file events. Valid only for the
-// duration of the dispatch, which is exactly the contract px_event_t::paths documents.
-struct PathList {
-    std::vector<std::string> storage;
-    std::vector<const char*> pointers;
+// In 4212 only PXView's software draw updates g_last_time_draw_finished.
+double last_software_paint = 0.0;
 
-    // Accepts an array of NSURL or NSString; the pasteboard hands back the former and
-    // application:openFiles: the latter.
-    void assign(NSArray* urls_or_paths) {
-        storage.clear();
-        pointers.clear();
-        for (id item in urls_or_paths) {
-            NSString* path = nil;
-            if ([item isKindOfClass:[NSURL class]]) {
-                path = static_cast<NSURL*>(item).path;
-            } else if ([item isKindOfClass:[NSString class]]) {
-                path = static_cast<NSString*>(item);
-            }
-            if (path) {
-                storage.emplace_back(path.UTF8String);
-            }
-        }
-        pointers.reserve(storage.size());
-        for (const std::string& s : storage) {
-            pointers.push_back(s.c_str());
-        }
-    }
+// 4212 accepts the legacy Finder filename list. Current sources also offer file URLs.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+NSPasteboardType const filename_list_type = NSFilenamesPboardType;
+#pragma clang diagnostic pop
 
-    const char* const* data() const { return pointers.empty() ? nullptr : pointers.data(); }
-    int count() const { return static_cast<int>(pointers.size()); }
-};
-
-PathList& drag_paths() {
-    static PathList paths;
-    return paths;
-}
-
-void copy_paths_from_pasteboard(NSPasteboard* pb, PathList* out) {
-    NSArray<NSURL*>* urls = [pb readObjectsForClasses:@[ [NSURL class] ] options:nil];
-    out->assign(urls);
+bool has_file_drop(NSPasteboard* pasteboard) {
+    return [pasteboard.types containsObject:filename_list_type] ||
+           [pasteboard.types containsObject:NSPasteboardTypeFileURL];
 }
 
 NSCursor* ns_cursor(px_cursor_t cursor) {
     switch (cursor) {
+    case PX_CURSOR_INVERSE_IBEAM:
     case PX_CURSOR_IBEAM:
         return [NSCursor IBeamCursor];
     case PX_CURSOR_CROSSHAIR:
@@ -70,9 +42,18 @@ NSCursor* ns_cursor(px_cursor_t cursor) {
         return [NSCursor resizeLeftRightCursor];
     case PX_CURSOR_RESIZE_UP_DOWN:
         return [NSCursor resizeUpDownCursor];
+    case PX_CURSOR_RESIZE_LEFT:
+        return NSCursor.resizeLeftCursor;
+    case PX_CURSOR_RESIZE_RIGHT:
+        return NSCursor.resizeRightCursor;
+    case PX_CURSOR_RESIZE_UP:
+        return NSCursor.resizeUpCursor;
+    case PX_CURSOR_RESIZE_DOWN:
+        return NSCursor.resizeDownCursor;
     case PX_CURSOR_ARROW:
+        return NSCursor.arrowCursor;
     default:
-        return [NSCursor arrowCursor];
+        return NSCursor.openHandCursor;
     }
 }
 
@@ -90,23 +71,20 @@ NSRange ns_range_from_px(px_range_t r) {
     return NSMakeRange(static_cast<NSUInteger>(r.location), static_cast<NSUInteger>(r.length));
 }
 
-std::vector<px_window_t*>& all_windows() {
-    static std::vector<px_window_t*> windows;
-    return windows;
+uint32_t mouse_modifiers(NSEvent* event) {
+    const NSUInteger button = static_cast<NSUInteger>(event.buttonNumber);
+    const uint32_t bit = button < 5 ? 1u << button : 0;
+    return px_mac_modifiers_from_ns(event.modifierFlags) | bit;
 }
 
-dummy_px_window_event_handler& dummy_handler() {
-    static dummy_px_window_event_handler handler;
-    return handler;
-}
+rect rect_from_ns(NSRect r) { return {r.origin.x, r.origin.y, r.size.width, r.size.height}; }
+NSRect ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
+
+void flush_dirty_rects(px_window_t* window);
+bool send_event(px_window_t* window, px_event_t* event);
+void update_display_link(px_window_t* window);
 
 }  // namespace
-
-rect px_mac_rect_from_ns(NSRect r) {
-    return rect{r.origin.x, r.origin.y, r.size.width, r.size.height};
-}
-
-NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 // PXView
@@ -114,26 +92,20 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 
 @interface PXView : NSView <NSTextInputClient> {
     px_window_t* _pxw;
-    NSTrackingArea* _trackingArea;
 }
+@property(nonatomic, assign) px_window_t* pxw;
 - (instancetype)initWithPXW:(px_window_t*)pxw;
+- (vec2)pxPointFor:(NSEvent*)event;
 @end
 
 @implementation PXView
+@synthesize pxw = _pxw;
 
 - (instancetype)initWithPXW:(px_window_t*)pxw {
-    self = [super initWithFrame:NSMakeRect(0, 0, 1, 1)];
+    self = [super init];
     if (self) {
         _pxw = pxw;
         self.wantsLayer = YES;
-        // No layerContentsRedrawPolicy: ST sets none, and the backing layer's own
-        // needsDisplayOnBoundsChange already redraws on resize.
-        //
-        // When a resize frame is late, the compositor shows the previous frame's surface in the
-        // new bounds. With the default placement it is stretched, so every late frame wobbles the
-        // whole window; anchored top-left the text stays put and only the far edges are
-        // momentarily stale. simple_text does this; ST does not.
-        self.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
     }
     return self;
 }
@@ -145,7 +117,7 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 }
 
 - (BOOL)isOpaque {
-    return _pxw && _pxw->background.a >= 1.0f;
+    return _pxw && _pxw->window.opaque;
 }
 
 - (BOOL)acceptsFirstResponder {
@@ -157,74 +129,39 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 }
 
 - (BOOL)acceptsFirstMouse:(NSEvent*)event {
-    return YES;
+    return _pxw && _pxw->handler->accepts_click_through([self pxPointFor:event]);
 }
 
 - (CALayer*)makeBackingLayer {
-    // The branch -[PXView makeBackingLayer] makes on pxw->use_gl (+0x570). Metal is our own
-    // addition and falls back to GL when no device exists.
-    if (_pxw && _pxw->use_metal) {
-        if (CALayer* layer = px_mac_make_metal_layer(_pxw)) {
-            return layer;
-        }
-        _pxw->use_metal = false;
-        _pxw->use_gl = true;
+    if (_pxw && _pxw->backing == px_backing::metal) {
+        if (CALayer* layer = px_mac_make_metal_layer(_pxw)) return layer;
+        _pxw->backing = px_backing::gl;
     }
-    if (_pxw && _pxw->use_gl) {
-        return px_mac_make_gl_layer(_pxw);
+    if (_pxw && _pxw->backing == px_backing::gl) {
+        if (CALayer* layer = px_mac_make_gl_layer(_pxw)) return layer;
+        _pxw->backing = px_backing::software;
     }
     return [super makeBackingLayer];
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
-    if (!_pxw || !_pxw->handler) {
-        return;
-    }
-    if (_pxw->use_gl || _pxw->use_metal) {
-        // The backing layer draws itself; this would paint the software path through Core
-        // Graphics over it. Never observed to be called in that mode, but harmless to guard.
-        return;
-    }
-
+    if (!_pxw || _pxw->backing != px_backing::software) return;
+    _pxw->has_painted = true;
     _pxw->handler->pre_paint();
     dispatch_post_event_callbacks();
+    if (!_pxw) return;
 
+    const rect paint_bounds = rect_from_ns(NSIntersectionRect(dirtyRect, self.bounds));
+    if (paint_bounds.empty()) return;
     const NSRect* native_dirty = nullptr;
-    NSInteger native_dirty_count = 0;
-    [self getRectsBeingDrawn:&native_dirty count:&native_dirty_count];
-
+    NSInteger count = 0;
+    [self getRectsBeingDrawn:&native_dirty count:&count];
     std::vector<rect> dirty;
-    dirty.reserve(static_cast<size_t>(std::max<NSInteger>(native_dirty_count, 1)));
-    rect paint_bounds;
-    const auto add_dirty = [&](NSRect native) {
-        const rect area = px_mac_rect_from_ns(NSIntersectionRect(native, self.bounds));
-        if (area.empty()) {
-            return;
-        }
-        dirty.push_back(area);
-        if (paint_bounds.empty()) {
-            paint_bounds = area;
-        } else {
-            const double right = std::max(paint_bounds.right(), area.right());
-            const double bottom = std::max(paint_bounds.bottom(), area.bottom());
-            paint_bounds.x = std::min(paint_bounds.x, area.x);
-            paint_bounds.y = std::min(paint_bounds.y, area.y);
-            paint_bounds.w = right - paint_bounds.x;
-            paint_bounds.h = bottom - paint_bounds.y;
-        }
-    };
-    for (NSInteger i = 0; i < native_dirty_count; ++i) {
-        add_dirty(native_dirty[i]);
-    }
-    if (dirty.empty()) {
-        add_dirty(dirtyRect);
-    }
-    if (dirty.empty()) {
-        return;
-    }
+    dirty.reserve(count);
+    for (NSInteger i = 0; i < count; ++i) dirty.push_back(rect_from_ns(native_dirty[i]));
+    if (dirty.empty()) dirty.push_back(paint_bounds);
 
     const double dpi_scale = px_window_dpi_scale_factor(_pxw);
-    self.layer.contentsScale = dpi_scale;
     const vec2 logical_size = px_window_size(_pxw);
     const int width = static_cast<int>(logical_size.x * dpi_scale);
     const int height = static_cast<int>(logical_size.y * dpi_scale);
@@ -234,10 +171,10 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
         return;
     }
 
-    // Sublime uses one process-wide scratch allocation for software paints. It only needs to
-    // survive until CGContextDrawImage returns: AppKit's backing store retains all pixels outside
-    // the current damage region.
-    static std::vector<uint32_t> pixels;
+    // Reuse the scratch buffer between paints. A nested draw gets its own buffer
+    // while the outer paint and its Core Graphics image still reference these pixels.
+    static std::vector<uint32_t> scratch;
+    std::vector<uint32_t> pixels = std::move(scratch);
     const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
     pixels.resize(pixel_count);
     if (![self isOpaque]) {
@@ -251,13 +188,14 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
         std::min(height, static_cast<int>(std::ceil(paint_bounds.bottom() * dpi_scale))),
     };
     const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint32_t);
-    skia_render_context rc(px_pixel_buffer{pixels.data(), width, height, row_bytes}, pixel_clip,
+    skia_render_context rc(px_pixel_buffer{pixels.data(), width, height, width}, pixel_clip,
                            dpi_scale);
     if (!rc.valid()) {
         return;
     }
     _pxw->handler->paint(&rc, paint_bounds, dirty.data(), static_cast<int>(dirty.size()));
 
+    if (!_pxw) return;
     CGContextRef destination = NSGraphicsContext.currentContext.CGContext;
     if (!destination) {
         return;
@@ -297,107 +235,97 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
         CGDataProviderRelease(provider);
     }
     CGColorSpaceRelease(color_space);
+    scratch = std::move(pixels);
 
-    _pxw->did_first_paint = true;
+    last_software_paint = px_now();
 }
 
 // ── tracking ────────────────────────────────────────────────────────────────────────────────────
 
-- (void)updateTrackingAreas {
-    if (_trackingArea) {
-        [self removeTrackingArea:_trackingArea];
-    }
-    // ST's options (0x283): tracked whether or not the window is key.
-    const NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
-                                          NSTrackingActiveAlways | NSTrackingInVisibleRect;
-    _trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                 options:options
-                                                   owner:self
-                                                userInfo:nil];
-    [self addTrackingArea:_trackingArea];
-    [super updateTrackingAreas];
-}
-
 - (void)resetCursorRects {
-    if (!_pxw || !_pxw->handler) {
-        return;
+    [self discardCursorRects];
+    if (!_pxw || _pxw->cursor_locked) return;
+    for (const auto& region : _pxw->cursor_regions.rects) {
+        [self addCursorRect:ns_from_rect(region.area) cursor:ns_cursor(region.cursor)];
     }
-    // ST asks the handler per-point via calculate_cursor. Cocoa wants rects, so the whole view
-    // gets the cursor for the current mouse location and the handler is re-asked on every motion.
-    const NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream
-                                fromView:nil];
-    const px_cursor_t cursor =
-        _pxw->cursor_locked ? _pxw->cursor : _pxw->handler->calculate_cursor(vec2{p.x, p.y});
-    _pxw->cursor_rect_cursor = cursor;
-    [self addCursorRect:self.bounds cursor:ns_cursor(cursor)];
 }
-
-// ── mouse ───────────────────────────────────────────────────────────────────────────────────────
 
 - (vec2)pxPointFor:(NSEvent*)event {
     const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    return vec2{p.x, p.y};
+    return {p.x + 0.5, p.y + 0.5};
 }
 
-- (void)sendMouseButton:(NSEvent*)event button:(px_mouse_button)button pressed:(BOOL)pressed {
+- (BOOL)sendMouseButton:(NSEvent*)event {
+    if (!_pxw) return NO;
     px_event_t e{};
     e.type = PX_EVENT_MOUSE_BUTTON;
     e.timestamp = event.timestamp;
     e.pos = [self pxPointFor:event];
-    e.button = button;
-    e.pressed = pressed == YES;
+    _pxw->mouse_pos = e.pos;
+    _pxw->mouse_inside = NSPointInRect(NSMakePoint(e.pos.x, e.pos.y), self.bounds);
+    e.button = static_cast<px_mouse_button>(event.buttonNumber + 1);
+    e.pressed = event.type == NSEventTypeLeftMouseDown ||
+                event.type == NSEventTypeRightMouseDown || event.type == NSEventTypeOtherMouseDown;
     e.click_count = static_cast<int>(event.clickCount);
-    e.modifiers = px_mac_modifiers_from_ns(event.modifierFlags);
-    px_mac_send_event(_pxw, &e);
+    e.modifiers = mouse_modifiers(event);
+    return send_event(_pxw, &e);
 }
 
-- (void)sendMouseMotion:(NSEvent*)event {
+- (void)mouseDown:(NSEvent*)event {
+    [self sendMouseButton:event];
+}
+- (void)mouseUp:(NSEvent*)event {
+    [self sendMouseButton:event];
+}
+- (void)rightMouseDown:(NSEvent*)event {
+    if (![self sendMouseButton:event]) [super rightMouseDown:event];
+}
+- (void)rightMouseUp:(NSEvent*)event {
+    [self sendMouseButton:event];
+}
+- (void)otherMouseDown:(NSEvent*)event {
+    [self sendMouseButton:event];
+}
+- (void)otherMouseUp:(NSEvent*)event {
+    [self sendMouseButton:event];
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+    if (!_pxw) return;
     px_event_t e{};
     e.type = PX_EVENT_MOUSE_MOTION;
     e.timestamp = event.timestamp;
     e.pos = [self pxPointFor:event];
-    e.modifiers = px_mac_modifiers_from_ns(event.modifierFlags);
-    px_mac_send_event(_pxw, &e);
-}
-
-- (void)mouseDown:(NSEvent*)event {
-    [self sendMouseButton:event button:PX_MOUSE_LEFT pressed:YES];
-}
-- (void)mouseUp:(NSEvent*)event {
-    [self sendMouseButton:event button:PX_MOUSE_LEFT pressed:NO];
-}
-- (void)rightMouseDown:(NSEvent*)event {
-    [self sendMouseButton:event button:PX_MOUSE_RIGHT pressed:YES];
-}
-- (void)rightMouseUp:(NSEvent*)event {
-    [self sendMouseButton:event button:PX_MOUSE_RIGHT pressed:NO];
-}
-- (void)otherMouseDown:(NSEvent*)event {
-    [self sendMouseButton:event button:PX_MOUSE_MIDDLE pressed:YES];
-}
-- (void)otherMouseUp:(NSEvent*)event {
-    [self sendMouseButton:event button:PX_MOUSE_MIDDLE pressed:NO];
-}
-- (void)mouseMoved:(NSEvent*)event {
-    [self sendMouseMotion:event];
+    _pxw->mouse_pos = e.pos;
+    _pxw->mouse_inside = NSPointInRect(NSMakePoint(e.pos.x, e.pos.y), self.bounds);
+    e.modifiers = mouse_modifiers(event);
+    send_event(_pxw, &e);
 }
 - (void)mouseDragged:(NSEvent*)event {
-    [self sendMouseMotion:event];
+    [self mouseMoved:event];
 }
 - (void)rightMouseDragged:(NSEvent*)event {
-    [self sendMouseMotion:event];
+    [self mouseMoved:event];
 }
 - (void)otherMouseDragged:(NSEvent*)event {
-    [self sendMouseMotion:event];
+    [self mouseMoved:event];
+}
+
+- (void)mouseEntered:(NSEvent*)event {
+    if (!_pxw) return;
+    _pxw->mouse_pos = [self pxPointFor:event];
+    _pxw->mouse_inside = true;
 }
 
 - (void)mouseExited:(NSEvent*)event {
+    if (!_pxw) return;
+    _pxw->mouse_inside = false;
     px_event_t e{};
     e.type = PX_EVENT_MOUSE_LEAVE;
     e.timestamp = event.timestamp;
     e.pos = [self pxPointFor:event];
     e.modifiers = px_mac_modifiers_from_ns(event.modifierFlags);
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
@@ -407,16 +335,38 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     e.pos = [self pxPointFor:event];
     e.modifiers = px_mac_modifiers_from_ns(event.modifierFlags);
     e.precise_scroll = event.hasPreciseScrollingDeltas == YES;
+    const vec2 delta{-event.scrollingDeltaX, -event.scrollingDeltaY};
+    const NSEventPhase phase = event.phase;
     if (e.precise_scroll) {
-        e.scroll_delta = vec2{event.scrollingDeltaX, event.scrollingDeltaY};
+        if (phase != NSEventPhaseCancelled) e.precise_delta = delta;
+        e.scroll_delta = {-e.precise_delta.x, -e.precise_delta.y};
     } else {
-        // Line-based wheels report in lines; normalise to something pixel-ish so consumers see one
-        // unit system.
-        constexpr double kLineHeight = 16.0;
-        e.scroll_delta =
-            vec2{event.scrollingDeltaX * kLineHeight, event.scrollingDeltaY * kLineHeight};
+        e.wheel_delta = delta;
+        e.scroll_delta = {-16 * delta.x, -16 * delta.y};
     }
-    px_mac_send_event(_pxw, &e);
+    switch (phase) {
+    case NSEventPhaseBegan:
+        e.scroll_phase = px_scroll_phase::began;
+        break;
+    case NSEventPhaseStationary:
+        e.scroll_phase = px_scroll_phase::stationary;
+        break;
+    case NSEventPhaseChanged:
+        e.scroll_phase = px_scroll_phase::changed;
+        break;
+    case NSEventPhaseEnded:
+        e.scroll_phase = px_scroll_phase::ended;
+        break;
+    case NSEventPhaseCancelled:
+        e.scroll_phase = px_scroll_phase::cancelled;
+        break;
+    default:
+        break;
+    }
+    const NSEventPhase momentum = event.momentumPhase;
+    if (momentum == NSEventPhaseBegan) e.scroll_phase = px_scroll_phase::began;
+    if (momentum == NSEventPhaseEnded) e.scroll_phase = px_scroll_phase::ended;
+    send_event(_pxw, &e);
 }
 
 // ── keyboard ────────────────────────────────────────────────────────────────────────────────────
@@ -437,13 +387,13 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     // or Cmd-S would type an 's'. During a composition the input context goes first instead, and
     // the key reaches the app only if the input method declined it.
     BOOL hadMarkedText = [self hasMarkedText];
-    if (!hadMarkedText && px_mac_send_event(_pxw, &e)) {
+    if (!hadMarkedText && send_event(_pxw, &e)) {
         [self.inputContext discardMarkedText];
         return;
     }
     BOOL handled = [self.inputContext handleEvent:event];
     if (hadMarkedText && !handled) {
-        px_mac_send_event(_pxw, &e);
+        send_event(_pxw, &e);
     }
 }
 
@@ -455,7 +405,7 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
                                      event.modifierFlags);
     e.modifiers = px_mac_modifiers_from_ns(event.modifierFlags);
     e.pressed = false;
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 - (void)flagsChanged:(NSEvent*)event {
@@ -466,57 +416,49 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     e.timestamp = event.timestamp;
     e.key = PX_KEY_NONE;
     e.modifiers = px_mac_modifiers_from_ns(event.modifierFlags);
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 // ── drag and drop ───────────────────────────────────────────────────────────────────────────────
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    if (!_pxw || !_pxw->handler) {
-        return NSDragOperationNone;
-    }
-    copy_paths_from_pasteboard(sender.draggingPasteboard, &drag_paths());
-    const NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
-    const bool accept =
-        _pxw->handler->drag_drop_enter(vec2{p.x, p.y}, drag_paths().data(), drag_paths().count());
-    return accept ? NSDragOperationCopy : NSDragOperationNone;
+    return _pxw && has_file_drop(sender.draggingPasteboard) ? NSDragOperationGeneric
+                                                            : NSDragOperationNone;
 }
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    if (!_pxw || !_pxw->handler) {
-        return NSDragOperationNone;
-    }
-    const NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
-    const bool accept =
-        _pxw->handler->drag_drop_motion(vec2{p.x, p.y}, drag_paths().data(), drag_paths().count());
-    return accept ? NSDragOperationCopy : NSDragOperationNone;
-}
-
-- (void)draggingExited:(id<NSDraggingInfo>)sender {
-    if (_pxw && _pxw->handler) {
-        _pxw->handler->drag_drop_exit();
-    }
+    return [self draggingEntered:sender];
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    if (!_pxw || !_pxw->handler) {
-        return NO;
-    }
-    copy_paths_from_pasteboard(sender.draggingPasteboard, &drag_paths());
-    const NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
-    const bool accepted =
-        _pxw->handler->drag_drop_accept(vec2{p.x, p.y}, drag_paths().data(), drag_paths().count());
+    NSPasteboard* pasteboard = sender.draggingPasteboard;
+    if (!_pxw || !has_file_drop(pasteboard)) return NO;
 
-    if (accepted) {
-        // Also surfaced as an event, the way WM_DROPFILES arrives on Windows (tag 11).
+    NSArray<NSString*>* paths = [pasteboard propertyListForType:filename_list_type];
+    NSArray<NSURL*>* urls = nil;
+    if (!paths) {
+        urls = [pasteboard readObjectsForClasses:@[ NSURL.class ]
+                                         options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    }
+    const NSPoint point = [self convertPoint:sender.draggingLocation fromView:nil];
+    NSUInteger count = paths ? paths.count : urls.count;
+    for (NSUInteger i = 0; _pxw && i < count; ++i) {
+        NSURL* url = paths ? [NSURL fileURLWithPath:paths[i]] : urls[i];
+        NSURL* resolved = [NSURL URLByResolvingAliasFileAtURL:url
+                                                      options:NSURLBookmarkResolutionWithoutUI
+                                                        error:nil];
+        NSString* __attribute__((objc_precise_lifetime)) path = (resolved ?: url).path;
+        const char* filename = path.UTF8String;
+        if (!filename) continue;
         px_event_t e{};
         e.type = PX_EVENT_DROP_FILES;
-        e.pos = vec2{p.x, p.y};
-        e.paths = drag_paths().data();
-        e.path_count = drag_paths().count();
-        px_mac_send_event(_pxw, &e);
+        e.pos = {point.x, point.y};
+        e.paths = &filename;
+        e.path_count = 1;
+        e.multiple_files = count > 1;
+        send_event(_pxw, &e);
     }
-    return accepted ? YES : NO;
+    return YES;
 }
 
 // ── NSTextInputClient, forwarded to px_input_client
@@ -540,7 +482,7 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     e.type = PX_EVENT_CHARACTER;
     const char* utf8 = text.UTF8String;
     px_set_event_text(&e, utf8 ? utf8 : "", utf8 ? std::strlen(utf8) : 0);
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 - (void)doCommandBySelector:(SEL)selector {
@@ -608,7 +550,7 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
         *actualRange = ns_range_from_px(actual);
     }
     // px space (points, top-left) -> view -> window -> screen.
-    const NSRect in_view = px_mac_ns_from_rect(r);
+    const NSRect in_view = ns_from_rect(r);
     const NSRect in_window = [self convertRect:in_view toView:nil];
     return [self.window convertRectToScreen:in_window];
 }
@@ -631,10 +573,8 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 // PXWindow / PXWindowDelegate
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-@interface PXWindow : NSWindow
-@end
-
 @implementation PXWindow
+@synthesize pxWindow = _pxWindow;
 
 // ST overrides only a handful of NSWindow methods; keeping the subclass lets a borderless or
 // custom-title-bar window still take key focus.
@@ -651,10 +591,12 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 @interface PXWindowDelegate : NSObject <NSWindowDelegate> {
     px_window_t* _pxw;
 }
+@property(nonatomic, assign) px_window_t* pxw;
 - (instancetype)initWithPXW:(px_window_t*)pxw;
 @end
 
 @implementation PXWindowDelegate
+@synthesize pxw = _pxw;
 
 - (instancetype)initWithPXW:(px_window_t*)pxw {
     self = [super init];
@@ -669,13 +611,13 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
         return;
     }
     const vec2 size = px_window_size(_pxw);
-    px_mark_rect_dirty(_pxw, rect{0.0, 0.0, size.x, size.y});
+    if (_pxw->backing != px_backing::software) px_mark_dirty(_pxw);
 
     px_event_t e{};
     e.type = PX_EVENT_RESIZE;  // tag 8, matching WM_SIZE
     e.size = size;
     e.dpi_scale_factor = px_window_dpi_scale_factor(_pxw);
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification {
@@ -683,7 +625,8 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
         return;
     }
     const double scale = px_window_dpi_scale_factor(_pxw);
-    if (_pxw->view.layer) {
+    if (scale == [notification.userInfo[NSBackingPropertyOldScaleFactorKey] doubleValue]) return;
+    if (_pxw->backing != px_backing::software) {
         _pxw->view.layer.contentsScale = scale;
     }
 
@@ -691,45 +634,36 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     e.type = PX_EVENT_DPI_CHANGED;  // tag 10, matching WM_DPICHANGED
     e.size = px_window_size(_pxw);
     e.dpi_scale_factor = scale;
-    px_mac_send_event(_pxw, &e);
     px_mark_dirty(_pxw);
+    send_event(_pxw, &e);
 }
 
 - (void)windowDidChangeScreen:(NSNotification*)notification {
-    px_mac_update_display_link(_pxw);
+    update_display_link(_pxw);
 }
 
 - (void)windowDidBecomeKey:(NSNotification*)notification {
-    if (_pxw) {
-        _pxw->cursor_check_pending = true;
-    }
     px_event_t e{};
     e.type = PX_EVENT_FOCUS_GAINED;  // tag 13, matching WM_SETFOCUS
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 - (void)windowDidResignKey:(NSNotification*)notification {
     px_event_t e{};
     e.type = PX_EVENT_FOCUS_LOST;  // tag 14, matching WM_KILLFOCUS
-    px_mac_send_event(_pxw, &e);
+    send_event(_pxw, &e);
 }
 
 - (BOOL)windowShouldClose:(NSWindow*)sender {
     if (!_pxw || !_pxw->handler) {
         return YES;
     }
-    // The fast path first, exactly as ST splits it: only fall back to the async prompt when the
-    // window admits it has something to lose.
-    if (_pxw->handler->can_close_without_prompt()) {
-        return YES;
-    }
-    px_window_t* pxw = _pxw;
-    _pxw->handler->try_close([pxw](bool should_close) {
-        if (should_close) {
-            px_close_window(pxw);
-        }
+    PXWindow* native = _pxw->window;
+    const bool immediate = _pxw->handler->can_close_without_prompt();
+    _pxw->handler->try_close([native, immediate](bool approved) {
+        if (approved && !immediate) px_close_window(native.pxWindow);
     });
-    return NO;
+    return immediate;
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
@@ -738,8 +672,8 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
     }
     px_event_t e{};
     e.type = PX_EVENT_DESTROY;  // tag 9, matching WM_DESTROY
-    px_mac_send_event(_pxw, &e);
     _pxw->closing = true;
+    send_event(_pxw, &e);
 }
 
 @end
@@ -748,97 +682,54 @@ NSRect px_mac_ns_from_rect(rect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
 // THE FUNNEL
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-bool px_mac_send_event(px_window_t* window, px_event_t* event) {
-    if (!window || !window->handler) {
-        return false;
-    }
+namespace {
+
+bool send_event(px_window_t* window, px_event_t* event) {
+    if (!window) return false;
+    PXWindow* native = window->window;
     event->window = window;
-    if (event->timestamp == 0.0) {
-        event->timestamp = px_now();
-    }
-    bool handled = window->handler->handle_event(event);
-    if (window->did_first_paint) {
+    if (event->timestamp == 0.0) event->timestamp = px_now();
+    const bool handled = window->handler->handle_event(event);
+    if (native.pxWindow && !window->closing && event->type >= PX_EVENT_MOUSE_BUTTON &&
+        window->has_painted && px_now() - last_software_paint > 1.0 / 60.0) {
         window->handler->pre_sleep();
-        px_mac_flush_dirty_rects(window);
+        flush_dirty_rects(native.pxWindow);
     }
     dispatch_post_event_callbacks();
     return handled;
 }
 
-void px_mac_flush_dirty_rects(px_window_t* window) {
-    if (!window || window->dirty.empty()) {
-        return;
-    }
-    for (const rect& r : window->dirty) {
-        if (window->use_gl || window->use_metal) {
-            CALayer* layer = window->view.layer;
-            // Neither CAOpenGLLayer nor CAMetalLayer clips to the invalidated sub-rect, so this
-            // only marks the layer as needing display; the authoritative region list is the one
-            // handed to paint() below.
-            px_mac_gl_layer_add_dirty(layer, r);
-            px_mac_metal_layer_add_dirty(layer, r);
-            [layer setNeedsDisplayInRect:px_mac_ns_from_rect(r)];
-        } else {
-            [window->view setNeedsDisplayInRect:px_mac_ns_from_rect(r)];
+void flush_dirty_rects(px_window_t* window) {
+    if (!window || window->dirty.empty()) return;
+    if (window->backing == px_backing::software) {
+        std::vector<rect> dirty;
+        dirty.swap(window->dirty);
+        for (rect r : dirty) [window->view setNeedsDisplayInRect:ns_from_rect(r)];
+    } else {
+        CALayer* layer = window->view.layer;
+        while (window->invalidated_count < window->dirty.size()) {
+            rect r = window->dirty[window->invalidated_count++];
+            [layer setNeedsDisplayInRect:ns_from_rect(r)];
         }
-    }
-    window->dirty.clear();
-}
-
-namespace {
-
-void update_cursor_from_tracking_rects(px_window_t* window) {
-    if (!window || !window->window.isKeyWindow || !window->view || !window->handler ||
-        window->cursor_locked) {
-        return;
-    }
-
-    const NSPoint p = [window->view convertPoint:window->window.mouseLocationOutsideOfEventStream
-                                        fromView:nil];
-    if (!NSPointInRect(p, window->view.bounds)) {
-        return;
-    }
-
-    // Set every turn whether or not it changed, as ST does. Another application can change the
-    // cursor while the pointer stays inside this window (a switch away and back is enough), and a
-    // cache of what was last set would then hold the wrong answer until the pointer left and
-    // re-entered; AppKit re-applies a cursor rect only on entry.
-    window->cursor = window->handler->calculate_cursor(vec2{p.x, p.y});
-    NSCursor* wanted = ns_cursor(window->cursor);
-    if (window->cursor_check_pending) {
-        // -[NSCursor set] does nothing when AppKit believes the cursor is already current, and
-        // AppKit does not learn that another application changed it while this window was not
-        // key. Compare with what the window server shows and, if they differ, set some other
-        // cursor first so the real set goes through.
-        window->cursor_check_pending = false;
-        NSCursor* shown = [NSCursor currentSystemCursor];
-        if (shown && (!NSEqualPoints(shown.hotSpot, wanted.hotSpot) ||
-                      !NSEqualSizes(shown.image.size, wanted.image.size))) {
-            [(wanted == NSCursor.arrowCursor ? NSCursor.IBeamCursor : NSCursor.arrowCursor) set];
-        }
-    }
-    [wanted set];
-    // AppKit applies the registered cursor rect by itself when the pointer enters the view, so the
-    // rect has to carry the same answer as the set above.
-    if (window->cursor != window->cursor_rect_cursor) {
-        window->cursor_rect_cursor = window->cursor;
-        [window->window invalidateCursorRectsForView:window->view];
     }
 }
 
-void before_waiting_callback(CFRunLoopObserverRef observer,
-                             CFRunLoopActivity activity,
-                             void* context) {
-    // Work from a snapshot so list growth cannot invalidate the iterator. Deferred callbacks are
-    // drained only after this loop. ST similarly obtains an NSApp.windows snapshot here.
-    const std::vector<px_window_t*> windows = all_windows();
-    for (px_window_t* window : windows) {
-        if (!window || window->closing || !window->handler) {
-            continue;
-        }
+void update_cursor(px_window_t* window) {
+    if (window && !window->cursor_locked && window->mouse_inside && window->window.keyWindow) {
+        const vec2 point{std::trunc(window->mouse_pos.x), std::trunc(window->mouse_pos.y)};
+        [ns_cursor(window->cursor_regions.cursor_at(point, *window->handler)) set];
+    }
+}
+
+void before_waiting_callback(CFRunLoopObserverRef, CFRunLoopActivity, void*) {
+    for (NSWindow* native in NSApp.windows) {
+        if (![native isKindOfClass:PXWindow.class]) continue;
+        PXWindow* px = static_cast<PXWindow*>(native);
+        px_window_t* window = px.pxWindow;
+        if (!window || window->closing) continue;
         window->handler->pre_sleep();
-        px_mac_flush_dirty_rects(window);
-        update_cursor_from_tracking_rects(window);
+        flush_dirty_rects(px.pxWindow);
+        update_cursor(px.pxWindow);
     }
     dispatch_post_event_callbacks();
 }
@@ -862,15 +753,6 @@ void px_mac_install_before_waiting_observer() {
     installed = true;
 }
 
-// Another application may have changed the cursor while this one was inactive, and the key window
-// does not resign and become key again across an app switch, so the application-level activation
-// is the signal to re-check it.
-void px_mac_app_did_become_active() {
-    for (px_window_t* window : all_windows()) {
-        window->cursor_check_pending = true;
-    }
-}
-
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -882,35 +764,21 @@ CVReturn display_link_callback(CVDisplayLinkRef link,
                                CVOptionFlags flags_in,
                                CVOptionFlags* flags_out,
                                void* context) {
-    px_window_t* window = static_cast<px_window_t*>(context);
-    if (!window) {
-        return kCVReturnSuccess;
+    PXWindow* native = (__bridge PXWindow*)context;
+    native->animationTime.store(px_mac_host_time_seconds(output_time->hostTime));
+    if (!native->tickPending.exchange(true)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          native->tickPending.store(false);
+          px_window_t* window = native.pxWindow;
+          if (window && !window->closing && CVDisplayLinkIsRunning(window->display_link)) {
+              window->handler->animation_tick(native->animationTime.load());
+          }
+        });
     }
-    window->latest_animation_time.store(px_mac_host_time_seconds(output_time->hostTime),
-                                        std::memory_order_release);
-    if (window->tick_pending.exchange(true, std::memory_order_acq_rel)) {
-        return kCVReturnSuccess;
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      // Clear first so a display frame arriving during this callback queues the next drain.
-      window->tick_pending.store(false, std::memory_order_release);
-      if (window->closing || !window->handler) {
-          return;
-      }
-      const double target_time = window->latest_animation_time.load(std::memory_order_acquire);
-      // Only marks dirty. The frame is drawn by Core Animation's own commit at the end of this
-      // run-loop turn, like any event-driven frame. Displaying the layer from here instead (with
-      // displayIfNeeded, inside or outside an explicit CATransaction) makes the window server
-      // discard most of the presented drawables: measured 70-90% never reaching the glass, with
-      // stalls of up to 900 ms, versus a full 120 Hz cadence when the commit drives the display.
-      window->handler->animation_tick(target_time);
-    });
     return kCVReturnSuccess;
 }
 
-}  // namespace
-
-void px_mac_update_display_link(px_window_t* window) {
+void update_display_link(px_window_t* window) {
     if (!window || !window->display_link || !window->window.screen) {
         return;
     }
@@ -918,42 +786,6 @@ void px_mac_update_display_link(px_window_t* window) {
     if (screen_number) {
         CVDisplayLinkSetCurrentCGDisplay(window->display_link, screen_number.unsignedIntValue);
     }
-}
-
-namespace {
-
-// Creating the process's first CVDisplayLink blocks for ~30 ms (later ones take well under a
-// millisecond). Done on the main thread inside the first scroll event of a gesture, that delayed
-// the opening frames enough for the window server to skip them, so the link is built in the
-// background as soon as the window exists.
-void prepare_display_link(px_window_t* window) {
-    window->display_link_pending = true;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-      CVDisplayLinkRef link = nullptr;
-      if (CVDisplayLinkCreateWithActiveCGDisplays(&link) != kCVReturnSuccess) {
-          link = nullptr;
-      }
-      dispatch_async(dispatch_get_main_queue(), ^{
-        const std::vector<px_window_t*>& windows = all_windows();
-        if (std::find(windows.begin(), windows.end(), window) == windows.end()) {
-            // Destroyed while the link was being made.
-            if (link) {
-                CVDisplayLinkRelease(link);
-            }
-            return;
-        }
-        window->display_link_pending = false;
-        if (!link) {
-            return;
-        }
-        window->display_link = link;
-        CVDisplayLinkSetOutputCallback(link, &display_link_callback, window);
-        px_mac_update_display_link(window);
-        if (window->animating) {
-            CVDisplayLinkStart(link);
-        }
-      });
-    });
 }
 
 }  // namespace
@@ -970,15 +802,13 @@ px_window_t* px_create_window(px_window_event_handler* handler,
                               fcolor background,
                               uint32_t flags) {
     px_window_t* pxw = new px_window_t();
-    pxw->handler = handler ? handler : &dummy_handler();
-    pxw->background = background;
-    // Metal by default: CAOpenGLLayer occasionally blocks the main thread for ~500 ms during fast
-    // resizes and CAMetalLayer never does (see px_gl_layer.mm). PX_GL=1 selects ST's OpenGL
-    // layer, PX_SKIA=1 the Skia software path. makeBackingLayer falls back to GL if there is no
-    // Metal device.
-    const bool software = getenv("PX_SKIA") != nullptr || (flags & PX_WINDOW_SOFTWARE) != 0;
-    pxw->use_gl = !software && getenv("PX_GL") != nullptr;
-    pxw->use_metal = !software && !pxw->use_gl;
+    static dummy_px_window_event_handler dummy_handler;
+    pxw->handler = handler ? handler : &dummy_handler;
+    if (getenv("PX_SKIA") || (flags & PX_WINDOW_SOFTWARE)) {
+        pxw->backing = px_backing::software;
+    } else if (getenv("PX_GL")) {
+        pxw->backing = px_backing::gl;
+    }
 
     NSWindowStyleMask mask = 0;
     if (flags & PX_WINDOW_TITLED) mask |= NSWindowStyleMaskTitled;
@@ -991,7 +821,10 @@ px_window_t* px_create_window(px_window_event_handler* handler,
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO
                                                  screen:NSScreen.mainScreen];
+    pxw->window.pxWindow = pxw;
+    pxw->parent = parent ? parent->window : nil;
     [pxw->window useOptimizedDrawing:YES];
+    pxw->window.acceptsMouseMovedEvents = YES;
     if (flags & PX_WINDOW_POPUP_LEVEL) {
         pxw->window.level = static_cast<NSWindowLevel>(101);
     }
@@ -1002,23 +835,31 @@ px_window_t* px_create_window(px_window_event_handler* handler,
     }
     pxw->window.releasedWhenClosed = NO;
     pxw->window.title = title ? @(title) : @"";
-    // This is used by Sublime for the Adaptive Theme.
-    // pxw->window.backgroundColor = [NSColor colorWithSRGBRed:background.r
-    //                                                  green:background.g
-    //                                                   blue:background.b
-    //                                                  alpha:background.a];
+    if (CVDisplayLinkCreateWithActiveCGDisplays(&pxw->display_link) == kCVReturnSuccess) {
+        if (CVDisplayLinkSetOutputCallback(pxw->display_link, display_link_callback,
+                                           (__bridge void*)pxw->window) != kCVReturnSuccess) {
+            CVDisplayLinkRelease(pxw->display_link);
+            pxw->display_link = nullptr;
+        }
+        update_display_link(pxw);
+    }
 
     pxw->view = [[PXView alloc] initWithPXW:pxw];
     pxw->window.contentView = pxw->view;
-    [pxw->view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+    // NSTrackingInVisibleRect keeps the area current as the view resizes.
+    const NSTrackingAreaOptions tracking = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+                                           NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    [pxw->view addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                            options:tracking
+                                                              owner:pxw->view
+                                                           userInfo:nil]];
+    [pxw->view registerForDraggedTypes:@[ filename_list_type, NSPasteboardTypeFileURL ]];
 
     pxw->delegate = [[PXWindowDelegate alloc] initWithPXW:pxw];
     pxw->window.delegate = pxw->delegate;
 
     [pxw->window center];
 
-    all_windows().push_back(pxw);
-    prepare_display_link(pxw);
     return pxw;
 }
 
@@ -1031,47 +872,45 @@ void px_destroy_window(px_window_t* window) {
         CVDisplayLinkRelease(window->display_link);
         window->display_link = nullptr;
     }
+    window->window.pxWindow = nullptr;
+    window->view.pxw = nullptr;
+    window->delegate.pxw = nullptr;
     window->window.delegate = nil;
     window->delegate = nil;
     window->view = nil;
     [window->window close];
     window->window = nil;
 
-    std::vector<px_window_t*>& windows = all_windows();
-    windows.erase(std::remove(windows.begin(), windows.end(), window), windows.end());
     delete window;
 }
 
-#pragma clang diagnostic pop
+namespace {
 
-void px_show_window(px_window_t* window) {
-    if (!window) {
-        return;
+void show_window(px_window_t* window, bool focus) {
+    if (!window) return;
+    PXWindow* native = window->window;
+    PXWindow* parent = window->parent;
+    if (focus) {
+        if (getenv("PX_FULLSCREEN")) px_set_full_screen(window, true);
+        if (!native.isMiniaturized) [native makeKeyAndOrderFront:nil];
+    } else {
+        [native orderFront:nil];
     }
-
-    // Direct-to-display scanout is gated on the window owning the whole display, so comparing
-    // windowed against full-screen presentation needs to be a one-variable change.
-    if (getenv("PX_FULLSCREEN") != nullptr) {
-        px_set_full_screen(window, true);
-    }
-
-    NSWindow* native_window = window->window;
-    if (!native_window.isMiniaturized) {
-        [native_window makeKeyAndOrderFront:nil];
-    }
-    [native_window makeFirstResponder:native_window.contentView];
-    if ((native_window.styleMask & NSWindowStyleMaskFullScreen) &&
-        native_window.tabbingMode == NSWindowTabbingModeDisallowed) {
+    if (!native.pxWindow) return;
+    [native makeFirstResponder:native.contentView];
+    if (focus && (native.styleMask & NSWindowStyleMaskFullScreen) &&
+        native.tabbingMode == NSWindowTabbingModeDisallowed) {
         [NSApp activateIgnoringOtherApps:YES];
     }
-}
-
-void px_show_window_without_focus(px_window_t* window) {
-    if (window) {
-        [window->window orderFront:nil];
-        [window->window makeFirstResponder:window->window.contentView];
+    if (native.pxWindow && parent.pxWindow && !native.parentWindow) {
+        [parent addChildWindow:native ordered:NSWindowAbove];
     }
 }
+
+}  // namespace
+
+void px_show_window(px_window_t* window) { show_window(window, true); }
+void px_show_window_without_focus(px_window_t* window) { show_window(window, false); }
 
 void px_hide_window(px_window_t* window) {
     if (window) {
@@ -1113,7 +952,11 @@ vec2 px_window_position(px_window_t* window) {
 
 void px_set_window_size(px_window_t* window, double width, double height) {
     if (window) {
-        [window->window setContentSize:NSMakeSize(width, height)];
+        NSWindow* native = window->window;
+        const NSRect frame = native.frame;
+        NSRect resized = [native frameRectForContentRect:NSMakeRect(0, 0, width, height)];
+        resized.origin = NSMakePoint(NSMinX(frame), NSMaxY(frame) - NSHeight(resized));
+        [native setFrame:resized display:YES];
     }
 }
 
@@ -1142,27 +985,17 @@ double px_window_dpi_scale_factor(px_window_t* window) {
     return scale > 0.0 ? scale : 1.0;
 }
 
-// Starts or stops the window's display link thread; the link itself lives as long as the window
-// (see prepare_display_link).
 void px_set_animating(px_window_t* window, bool animating) {
-    if (!window) {
-        return;
-    }
-    window->animating = animating;
-    if (!window->display_link) {
-        if (animating && !window->display_link_pending) {
-            prepare_display_link(window);
-        }
-        return;
-    }
+    if (!window || !window->display_link) return;
     const bool running = CVDisplayLinkIsRunning(window->display_link) == YES;
     if (animating && !running) {
         CVDisplayLinkStart(window->display_link);
     } else if (!animating && running) {
-        // A tick already hopped to the main queue still runs once; the callback tolerates that.
         CVDisplayLinkStop(window->display_link);
     }
 }
+
+#pragma clang diagnostic pop
 
 void px_set_frame_presented_callback(px_window_t* window,
                                      base::copyable_function<void(uint64_t, double)>&& callback) {
@@ -1190,12 +1023,18 @@ void px_mark_rect_dirty(px_window_t* window, rect r) {
     window->dirty.push_back(r);
 }
 
+void px_set_tracking_rects(px_window_t* window, const px_tracking_rect_t* regions, int count) {
+    if (!window) return;
+    window->cursor_regions.set(regions, count);
+    [window->window invalidateCursorRectsForView:window->view];
+}
+
 void px_set_cursor(px_window_t* window, px_cursor_t cursor) {
     if (!window) {
         return;
     }
     window->cursor_locked = true;
-    window->cursor = cursor;
+    [window->view discardCursorRects];
     [ns_cursor(cursor) set];
 }
 
@@ -1205,5 +1044,5 @@ void px_reset_cursor(px_window_t* window) {
     }
     window->cursor_locked = false;
     [window->window invalidateCursorRectsForView:window->view];
-    update_cursor_from_tracking_rects(window);
+    update_cursor(window);
 }

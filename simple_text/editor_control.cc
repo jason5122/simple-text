@@ -444,12 +444,12 @@ double EditorControl::maximum_scroll_offset() const {
     return std::max(0.0, document_height() - content_bottom());
 }
 
-// How far the text scrolls sideways: until the end of the widest line, which the view's
-// layout knows, reaches the vertical scroll bar.
+// How far the text scrolls sideways: until the end of the widest line, which the view knows,
+// reaches the vertical scroll bar.
 double EditorControl::maximum_horizontal_scroll_offset() const {
     double text_area_width =
         scrollbar_track().x - kScrollbarMargin - sidebar_width() - gutter_width_;
-    return std::max(0.0, kMargin + view_->layout().width() - text_area_width);
+    return std::max(0.0, kMargin + view_->layout_extents().x - text_area_width);
 }
 
 rect EditorControl::scrollbar_track() const {

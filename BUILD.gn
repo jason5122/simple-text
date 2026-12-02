@@ -10,6 +10,7 @@ group("all") {
     "//fx:fx_glyph_cache_perftest",
     "//fx:fx_perftest",
     "//text:rope_perftest",
+    "//text:text_storage_perftest",
   ]
 
   if (is_mac) {

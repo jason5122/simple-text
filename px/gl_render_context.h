@@ -8,6 +8,7 @@
 #pragma once
 
 #include "px/px.h"
+#include "px/px_internal.h"
 #include <deque>
 #include <memory>
 #include <vector>
@@ -22,6 +23,7 @@ public:
     // bounding-union scissor and an exact stencil mask for disjoint dirty rectangles.
     gl_render_context(vec2 device_size,
                       double dpi_scale,
+                      rect paint_bounds,
                       const rect* dirty,
                       int dirty_count,
                       bool has_stencil = true,
@@ -37,6 +39,21 @@ public:
                           color value,
                           fx_layout* layout,
                           bool subpixel_positioning) override;
+
+    void draw_shaped_text_faded(px_font_t* font,
+                                vec2 position,
+                                color value,
+                                fx_layout* layout,
+                                bool subpixel_positioning,
+                                float start,
+                                float end) override;
+    void draw_shaped_text_clipped(px_font_t* font,
+                                  vec2 position,
+                                  color value,
+                                  fx_layout* layout,
+                                  bool subpixel_positioning,
+                                  float start,
+                                  float end) override;
 
     void translate(double x, double y) override;
     void scale(double x, double y) override;
@@ -62,13 +79,6 @@ public:
     // defer its drawing until the next frame. The destructor calls it as a final safety net.
     void finish();
 
-    // The logical bounding union supplied to px_window_event_handler::paint in ST.
-    rect paint_bounds() const { return paint_bounds_; }
-
-    // ST replaces more than 128 dirty rectangles with their union before rendering. Platform paint
-    // paths call this after any framebuffer-resize full invalidation and before constructing us.
-    static rect normalize_dirty_rects(std::vector<rect>* dirty, rect window_bounds);
-
     // Discard renderer-side atlas placements on the next text draw. Deferred because test callers
     // do not own the current GL context.
     static void reset_glyph_atlas_for_testing();
@@ -82,13 +92,20 @@ private:
         std::unique_ptr<gl_rect_batch> rect_batch;
     };
 
+    void draw_text_impl(px_font_t* font,
+                        vec2 position,
+                        color value,
+                        fx_layout* layout,
+                        bool subpixel_positioning,
+                        px_text_render_type type,
+                        float start,
+                        float end);
     recti device_rect(rect area) const;
     rect transformed_rect(rect area) const;
     void apply_clip();
     void establish_dirty_mask(const rect* dirty, int dirty_count);
 
     vec2 device_size_;
-    rect paint_bounds_;
     recti clip_;
     double dpi_scale_ = 1.0;
     uint32_t platform_value_ = 0;

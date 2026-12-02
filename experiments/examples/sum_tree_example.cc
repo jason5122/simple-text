@@ -45,8 +45,14 @@ struct Chunk {
     }
 };
 
-using Tree = text::SumTree<Number>;
-using Rope = text::SumTree<Chunk>;
+struct LineLayout {
+    int start_x = -1;  // A cached layout is reusable when the text starts at this x.
+    int end_x = 0;
+    int max_x = 0;
+};
+
+using Tree = text::SumTree<Number, 2, void>;
+using Rope = text::SumTree<Chunk, 2, LineLayout>;
 
 void write(std::string_view path, std::string_view svg) {
     std::ofstream(std::string(path)) << svg;
@@ -65,6 +71,8 @@ struct Key {
 };
 
 class BTree {
+    using KeyTree = text::SumTree<Key, 2, void>;
+
 public:
     bool contains(int k) const {
         auto it = lower_bound(k);
@@ -82,14 +90,14 @@ public:
         tree_.erase(it);
         return true;
     }
-    const text::SumTree<Key>& tree() const { return tree_; }
+    const KeyTree& tree() const { return tree_; }
 
 private:
     // The first item whose key is at least k, since the items are kept sorted.
-    text::SumTree<Key>::iterator lower_bound(int k) const {
+    KeyTree::iterator lower_bound(int k) const {
         return tree_.seek([k](const MaxKey& s) { return s.max >= k; });
     }
-    text::SumTree<Key> tree_;
+    KeyTree tree_;
 };
 
 }  // namespace
@@ -217,8 +225,52 @@ void example3() {
     std::println("line {} starts at byte {}", line, at.start().bytes + pos);
 }
 
+namespace {
+
+LineLayout measure_chunk(const Chunk& chunk, int start_x) {
+    LineLayout layout{start_x, start_x, start_x};
+    for (char c : chunk.text) {
+        if (c == '\n') {
+            layout.end_x = 0;
+        } else {
+            // Mock font: 'W' is 3 pixels wide and every other glyph is 1 pixel wide.
+            layout.end_x += (c == 'W' ? 3 : 1);
+            layout.max_x = std::max(layout.max_x, layout.end_x);
+        }
+    }
+    return layout;
+}
+
+LineLayout measure_node(const Rope::Node& node, int start_x) {
+    node.cache.resize(1);  // One array of measurements for our one font.
+    LineLayout layout{start_x, start_x, start_x};
+    for (int i = 0; i < node.count; ++i) {
+        auto& cached = node.cache[0][i];
+        if (cached.start_x != layout.end_x) {
+            cached = node.leaf ? measure_chunk(node.items[i], layout.end_x)
+                               : measure_node(*node.children[i], layout.end_x);
+        }
+        layout.end_x = cached.end_x;  // The next chunk may continue the same line.
+        layout.max_x = std::max(layout.max_x, cached.max_x);
+    }
+    return layout;
+}
+
+}  // namespace
+
+void example4() {
+    // "WW" spans two leaves. At 6 pixels it is wider than "iiiii" at 5 pixels.
+    Rope rope({Chunk{"iiiii\n"}, Chunk{"W"}, Chunk{"W\n"}, Chunk{"iii"}});
+    std::println("Widest line: {} px", measure_node(*rope.root(), 0).max_x);
+
+    // The first line now measures 12 pixels. The newline lets later chunks reuse their layout.
+    rope.replace(rope.begin(), Chunk{"WWWW\n"});
+    std::println("Widest line after editing: {} px", measure_node(*rope.root(), 0).max_x);
+}
+
 int main() {
-    example1();
+    // example1();
     // example2();
     // example3();
+    example4();
 }

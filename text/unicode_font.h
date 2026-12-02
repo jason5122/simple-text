@@ -23,6 +23,8 @@ public:
     // How far a line reaches above its baseline and below it. Both are positive.
     virtual float ascent() = 0;
     virtual float descent() = 0;
+    // The distance from one line's baseline to the next: the height of a row of text.
+    virtual float height() = 0;
 
     // The width of the text in pixels, as this font draws it.
     virtual float string_width(std::string_view utf8) = 0;

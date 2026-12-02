@@ -9,28 +9,9 @@
 
 #include "px/mac/px_mac_private.h"
 #include <mach/mach_time.h>
-#include <string>
 #include <vector>
 
 namespace {
-
-// Reused for application:openFiles: and the dock's "open with".
-struct PathBuffer {
-    std::vector<std::string> storage;
-    std::vector<const char*> pointers;
-
-    void assign(NSArray<NSString*>* paths) {
-        storage.clear();
-        pointers.clear();
-        for (NSString* path in paths) {
-            storage.emplace_back(path.UTF8String);
-        }
-        pointers.reserve(storage.size());
-        for (const std::string& s : storage) {
-            pointers.push_back(s.c_str());
-        }
-    }
-};
 
 void build_main_menu(const char* app_name) {
     NSString* name = app_name ? @(app_name) : @"px";
@@ -73,16 +54,9 @@ void build_main_menu(const char* app_name) {
 // The only override ST makes. Quit has to be interceptable, or an editor cannot prompt about
 // unsaved buffers; routing through applicationShouldTerminate: keeps the decision in one place.
 - (void)terminate:(id)sender {
-    if ([self.delegate respondsToSelector:@selector(applicationShouldTerminate:)]) {
-        const NSApplicationTerminateReply reply = [self.delegate applicationShouldTerminate:self];
-        if (reply == NSTerminateCancel) {
-            return;
-        }
-        if (reply == NSTerminateLater) {
-            return;  // The handler calls replyToApplicationShouldTerminate: when it knows.
-        }
+    if ([self.delegate applicationShouldTerminate:self] == NSTerminateNow) {
+        px_exit_event_loop();
     }
-    [super terminate:sender];
 }
 
 @end
@@ -109,10 +83,12 @@ void build_main_menu(const char* app_name) {
 }
 
 - (void)application:(NSApplication*)application openFiles:(NSArray<NSString*>*)filenames {
-    PathBuffer buffer;
-    buffer.assign(filenames);
-    px_application_handler().open_files(buffer.pointers.empty() ? nullptr : buffer.pointers.data(),
-                             static_cast<int>(buffer.pointers.size()));
+    std::vector<const char*> paths;
+    paths.reserve(filenames.count);
+    for (NSString* filename in filenames) {
+        paths.push_back(filename.UTF8String);
+    }
+    px_application_handler().open_files(paths.data(), static_cast<int>(paths.size()));
     [application replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
 }
 
@@ -124,18 +100,12 @@ void build_main_menu(const char* app_name) {
     return YES;
 }
 
-- (void)applicationDidBecomeActive:(NSNotification*)notification {
-    px_mac_app_did_become_active();
-}
-
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)application {
-    if (px_application_handler().can_quit_without_prompt()) {
-        return NSTerminateNow;
-    }
-    px_application_handler().try_quit([](bool should_quit) {
-        [NSApp replyToApplicationShouldTerminate:should_quit ? YES : NO];
+    const bool immediate = px_application_handler().can_quit_without_prompt();
+    px_application_handler().try_quit([immediate](bool approved) {
+        if (approved && !immediate) px_exit_event_loop();
     });
-    return NSTerminateLater;
+    return immediate ? NSTerminateNow : NSTerminateCancel;
 }
 
 - (void)osAppearanceChanged:(NSNotification*)notification {
@@ -214,20 +184,11 @@ bool px_os_in_dark_mode() {
 }
 
 double px_caret_blink_time() {
-    // Cached on first read, matching the px_caret_blink_time()::blink_time static in ST.
-    static const double blink_time = [] {
-        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-        const double on_ms = [defaults doubleForKey:@"NSTextInsertionPointBlinkPeriodOn"];
-        const double off_ms = [defaults doubleForKey:@"NSTextInsertionPointBlinkPeriodOff"];
-        if (on_ms <= 0.0 && off_ms <= 0.0) {
-            return 0.5;
-        }
-        if (on_ms <= 0.0 || off_ms <= 0.0) {
-            return 0.0;  // One phase disabled means "do not blink".
-        }
-        return (on_ms + off_ms) / 2000.0;
-    }();
-    return blink_time;
+    static const NSInteger period =
+        [NSUserDefaults.standardUserDefaults integerForKey:@"NSTextInsertionPointBlinkPeriod"];
+    if (period == 0) return 1.0;
+    if (period == 1) return 0.0;
+    return period / 1000.0;
 }
 
 void px_show_error(px_window_t* parent, const char* message) {
@@ -237,9 +198,7 @@ void px_show_error(px_window_t* parent, const char* message) {
     [alert addButtonWithTitle:@"OK"];
 
     if (parent && parent->window) {
-        [alert beginSheetModalForWindow:parent->window
-                      completionHandler:^(NSModalResponse){
-                      }];
+        [alert beginSheetModalForWindow:parent->window completionHandler:nil];
     } else {
         [alert runModal];
     }

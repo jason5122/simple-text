@@ -64,11 +64,13 @@ struct glyph_vertex_uniforms {
 
 struct glyph_fragment_uniforms {
     uint colored;
+    uint effect;
 };
 
 struct glyph_varyings {
     float4 position [[position]];
     float2 uv;
+    float2 effect_bounds [[flat]];
     float4 color [[flat]];
 };
 
@@ -81,6 +83,7 @@ vertex glyph_varyings px_glyph_vertex(uint vertex_id [[vertex_id]],
     const float2 position = instance.destination.xy + corner * instance.destination.zw;
     glyph_varyings out;
     out.position = clip_position(position, uniforms.viewport);
+    out.effect_bounds = instance.source.zw;
     out.uv = (instance.source.xy + corner * instance.destination.zw) / uniforms.texture_size;
     out.color = instance.color;
     return out;
@@ -101,12 +104,21 @@ fragment glyph_output px_glyph_fragment(glyph_varyings in [[stage_in]],
     constexpr sampler nearest(coord::normalized, filter::nearest, address::clamp_to_edge);
     float4 sample_color = atlas.sample(nearest, in.uv);
     glyph_output out;
+    float opacity = in.color.a;
+    float x = in.position.x;
+    if (uniforms.effect == 1) {
+        opacity *= in.effect_bounds.y > in.effect_bounds.x
+            ? 1.0f - smoothstep(in.effect_bounds.x, in.effect_bounds.y, x)
+            : float(x < in.effect_bounds.x);
+    } else if (uniforms.effect == 2) {
+        opacity *= float(x >= in.effect_bounds.x && x <= in.effect_bounds.y);
+    }
     if (uniforms.colored != 0) {
-        out.color = sample_color * in.color.a;
-        out.coverage = float4(sample_color.a * in.color.a);
+        out.color = sample_color * opacity;
+        out.coverage = float4(sample_color.a * opacity);
     } else {
         out.color = in.color;
-        out.coverage = sample_color * in.color.a;
+        out.coverage = sample_color * opacity;
     }
     return out;
 }

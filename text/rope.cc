@@ -91,7 +91,7 @@ void Rope::insert(size_t offset, std::string_view text) {
     std::string joined(it->text().substr(0, offset - start));
     joined += text;
     joined += it->text().substr(offset - start);
-    put(it, joined);
+    replace_chunk(it, joined);
     coalesce(start, start + joined.size());
 }
 
@@ -113,27 +113,19 @@ void Rope::erase(size_t from, size_t to) {
         coalesce(start, start + chunk.text().size());
         return;
     }
-    std::string joined(it->text().substr(0, from - start));  // What survives before the range.
-    while (true) {
-        size_t chunk_start = it.start().bytes;
-        size_t end = chunk_start + it->text().size();
-        if (end > to) {
-            // This chunk reaches past the range: its tail survives, after the saved head.
-            joined += it->text().substr(to - chunk_start);
-            put(it, joined);
-            break;
-        }
-        // The chunk ends inside the range, so none of it survives. Erasing it moves everything
-        // after it left by its size, and the range's end with it.
-        bool at_boundary = end == to;
+    // Save the two surviving ends. All full chunks between them disappear.
+    std::string joined(it->text().substr(0, from - start));
+    size_t remaining = to - start;
+    while (remaining >= it->text().size()) {
+        remaining -= it->text().size();
         it = chunks_.erase(it);
-        to -= end - chunk_start;
-        if (at_boundary) {
-            // The range ended at the chunk's end: the saved head goes back before what follows.
-            std::vector<Chunk> chunks = cut(joined);
-            chunks_.insert(it, chunks.begin(), chunks.end());
-            break;
-        }
+        if (remaining == 0) break;
+    }
+    if (remaining > 0) {
+        joined += it->text().substr(remaining);
+        replace_chunk(it, joined);
+    } else if (!joined.empty()) {
+        chunks_.insert(it, Chunk(joined));
     }
     coalesce(start, start + joined.size());
 }
@@ -174,8 +166,7 @@ size_t Rope::point_to_offset(Point point) const {
     LineStart at = line_at(point.line);
     if (at.chunk == chunks_.end()) return size();
     // The column is clamped to the line, which takes a walk only as far as the column itself.
-    return at.chunk.start().bytes + at.pos +
-           std::min(point.column, walk_line(at, point.column, nullptr));
+    return at.chunk.start().bytes + at.pos + walk_line(at, point.column, nullptr);
 }
 
 size_t Rope::line_start(size_t line) const {
@@ -238,6 +229,7 @@ size_t Rope::walk_line(LineStart from, size_t limit, std::string* out) const {
         std::string_view text = it->text().substr(pos);
         size_t newline = text.find('\n');
         if (newline != std::string_view::npos) text = text.substr(0, newline);
+        text = text.substr(0, limit - bytes);
         bytes += text.size();
         if (out != nullptr) *out += text;
         if (newline != std::string_view::npos) break;
@@ -245,13 +237,9 @@ size_t Rope::walk_line(LineStart from, size_t limit, std::string* out) const {
     return bytes;
 }
 
-// Replaces the chunk at `at` with `text`, cut into chunks, or removes it if the text is empty.
-void Rope::put(Chunks::iterator at, std::string_view text) {
+// Replaces one chunk with the nonempty text split on code point boundaries.
+void Rope::replace_chunk(Chunks::iterator at, std::string_view text) {
     std::vector<Chunk> chunks = cut(text);
-    if (chunks.empty()) {
-        chunks_.erase(at);
-        return;
-    }
     chunks_.replace(at, chunks[0]);
     Chunks::iterator next = at;
     ++next;
